@@ -87,8 +87,8 @@ fn render_traces_on_canvas(
     // Subtle instrument gridlines
     if show_grid {
         let grid_color = match theme {
-            UiTheme::Obsidian => "rgba(148, 163, 184, 0.10)",
-            UiTheme::Lab => "rgba(15, 23, 42, 0.08)",
+            UiTheme::Obsidian => "rgba(255, 255, 255, 0.06)",
+            UiTheme::Lab => "rgba(0, 0, 0, 0.06)",
         };
         ctx.set_stroke_style_str(grid_color);
         ctx.set_line_width(1.0);
@@ -190,7 +190,13 @@ fn render_traces_on_canvas(
 
         // Live beacon dot at rightmost point
         ctx.begin_path();
-        let _ = ctx.arc(last_pt.0, last_pt.1, if show_grid { 3.0 } else { 2.4 }, 0.0, std::f64::consts::TAU);
+        let _ = ctx.arc(
+            last_pt.0,
+            last_pt.1,
+            if show_grid { 3.0 } else { 2.4 },
+            0.0,
+            std::f64::consts::TAU,
+        );
         ctx.set_fill_style_str(&trace.color);
         ctx.fill();
     }
@@ -260,7 +266,7 @@ pub fn OscilloscopeCanvas(
                             view! {
                                 <div class="scope-legend-row">
                                     <span class="scope-legend-name">
-                                        <span class="trace-dot" style=format!("background: {};", t.color)></span>
+                                        <span class="legend-dot" style=format!("background: {};", t.color)></span>
                                         {t.label}
                                     </span>
                                     <span class="metric-value num-col">{fmt(cur)}</span>
@@ -283,7 +289,7 @@ pub fn SparklineCanvas(
     values: Signal<Vec<f32>>,
     color: &'static str,
     theme: RwSignal<UiTheme>,
-    #[prop(default = 52)] height_px: u32,
+    #[prop(default = 36)] height_px: u32,
     #[prop(optional)] fixed_min: Option<f32>,
     #[prop(optional)] fixed_max: Option<f32>,
 ) -> impl IntoView {
@@ -301,7 +307,14 @@ pub fn SparklineCanvas(
                 fixed_min,
                 fixed_max,
             }];
-            render_traces_on_canvas(&canvas, &series, current_theme, height_px as f64, false, true);
+            render_traces_on_canvas(
+                &canvas,
+                &series,
+                current_theme,
+                height_px as f64,
+                false,
+                true,
+            );
         }
     });
 

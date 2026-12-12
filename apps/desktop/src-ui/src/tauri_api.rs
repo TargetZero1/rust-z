@@ -545,15 +545,6 @@ pub enum PassportAspect {
     Portrait,
 }
 
-impl PassportAspect {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Landscape => "1200×630 Landscape",
-            Self::Portrait => "1080×1350 Portrait",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PassportOptions {
     pub theme: PassportTheme,
@@ -825,19 +816,6 @@ pub fn mask_serial(serial: &str, masked: bool) -> String {
     }
 }
 
-pub fn vendor_class(vendor: &str) -> &'static str {
-    let v = vendor.to_ascii_lowercase();
-    if v.contains("nvidia") {
-        "vendor-nvidia"
-    } else if v.contains("amd") || v.contains("radeon") {
-        "vendor-amd"
-    } else if v.contains("intel") {
-        "vendor-intel"
-    } else {
-        "vendor-neutral"
-    }
-}
-
 pub fn severity_class(sev: HealthSeverity) -> &'static str {
     match sev {
         HealthSeverity::Optimal => "sev-optimal",
@@ -849,20 +827,20 @@ pub fn severity_class(sev: HealthSeverity) -> &'static str {
 
 pub fn severity_label(sev: HealthSeverity) -> &'static str {
     match sev {
-        HealthSeverity::Optimal => "OPTIMAL",
-        HealthSeverity::Info => "INFO",
-        HealthSeverity::Caution => "CAUTION",
-        HealthSeverity::Critical => "CRITICAL",
+        HealthSeverity::Optimal => "Healthy",
+        HealthSeverity::Info => "Note",
+        HealthSeverity::Caution => "Caution",
+        HealthSeverity::Critical => "Critical",
     }
 }
 
 pub fn score_color(score: u8) -> &'static str {
     if score >= 85 {
-        "var(--emerald)"
+        "var(--ok)"
     } else if score >= 65 {
-        "var(--amber)"
+        "var(--warn)"
     } else {
-        "var(--crimson)"
+        "var(--err)"
     }
 }
 

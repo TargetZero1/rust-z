@@ -22,12 +22,11 @@ pub fn LogoDie() -> impl IntoView {
                 <line x1="24" y1="20" x2="26.5" y2="20"/>
             </g>
             // Beveled substrate package
-            <polygon points="6.5,4 21.5,4 24,6.5 24,21.5 21.5,24 6.5,24 4,21.5 4,6.5" fill="var(--surface-2)" stroke="var(--cyan)" stroke-width="1.5"/>
+            <polygon points="6.5,4 21.5,4 24,6.5 24,21.5 21.5,24 6.5,24 4,21.5 4,6.5" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="1.4"/>
             // Inner silicon die
-            <rect x="7.5" y="7.5" width="13" height="13" rx="1.8" fill="var(--canvas)" stroke="var(--cyan)" stroke-opacity="0.45" stroke-width="1"/>
-            // Precision 'Z' trace pulse
-            <path d="M10.2 10.6H17.8L10.4 17.4H17.8" stroke="var(--orange)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            <circle cx="17.8" cy="10.6" r="1.2" fill="var(--cyan)"/>
+            <rect x="7.5" y="7.5" width="13" height="13" rx="1.8" fill="var(--canvas)" stroke="var(--border)" stroke-width="1"/>
+            // Precision 'Z' trace
+            <path d="M10.4 10.6H17.6L10.4 17.4H17.6" stroke="var(--accent)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
     }
 }

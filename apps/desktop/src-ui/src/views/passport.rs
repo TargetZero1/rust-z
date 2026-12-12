@@ -1,7 +1,5 @@
 use crate::state::AppState;
-use crate::tauri_api::{
-    self, PassportAspect, PassportOptions, PassportPreview, PassportTheme,
-};
+use crate::tauri_api::{self, PassportAspect, PassportOptions, PassportPreview, PassportTheme};
 use leptos::prelude::*;
 
 #[component]
@@ -62,7 +60,6 @@ pub fn PassportView(state: AppState) -> impl IntoView {
         (cpu, disk)
     };
 
-    // Re-render live 1:1 SVG preview whenever options, snapshot, or pinned benchmarks change
     Effect::new(move |_| {
         let opts = build_options();
         let _snap = state.snapshot.get();
@@ -98,16 +95,23 @@ pub fn PassportView(state: AppState) -> impl IntoView {
         wasm_bindgen_futures::spawn_local(async move {
             match tauri_api::export_passport(opts, "clipboard_png".into(), None, cpu, disk).await {
                 Ok(msg) => state.push_toast(
-                    if msg.is_empty() { "Passport PNG copied to clipboard!".into() } else { msg },
+                    if msg.is_empty() {
+                        "Passport PNG copied.".into()
+                    } else {
+                        msg
+                    },
                     false,
                 ),
-                Err(e) => state.push_toast(format!("Copy PNG failed: {e}"), true),
+                Err(e) => state.push_toast(format!("Copy failed: {e}"), true),
             }
             busy_export.set(false);
         });
     };
 
-    let on_save_file = move |format: &'static str, default_name: &'static str, filter: &'static str, ext: &'static str| {
+    let on_save_file = move |format: &'static str,
+                             default_name: &'static str,
+                             filter: &'static str,
+                             ext: &'static str| {
         move |_| {
             if busy_export.get_untracked() {
                 return;
@@ -117,8 +121,16 @@ pub fn PassportView(state: AppState) -> impl IntoView {
             busy_export.set(true);
             wasm_bindgen_futures::spawn_local(async move {
                 if let Some(path) = tauri_api::pick_save_file(default_name, filter, ext).await {
-                    match tauri_api::export_passport(opts, format.into(), Some(path.clone()), cpu, disk).await {
-                        Ok(_) => state.push_toast(format!("Saved {ext} passport to {path}"), false),
+                    match tauri_api::export_passport(
+                        opts,
+                        format.into(),
+                        Some(path.clone()),
+                        cpu,
+                        disk,
+                    )
+                    .await
+                    {
+                        Ok(_) => state.push_toast(format!("Saved {path}"), false),
                         Err(e) => state.push_toast(format!("Export failed: {e}"), true),
                     }
                 }
@@ -132,57 +144,59 @@ pub fn PassportView(state: AppState) -> impl IntoView {
             let md = prev.markdown;
             wasm_bindgen_futures::spawn_local(async move {
                 match tauri_api::copy_text_to_clipboard(&md).await {
-                    Ok(()) => state.push_toast("Reddit Markdown spec sheet copied!", false),
+                    Ok(()) => state.push_toast("Markdown copied.", false),
                     Err(e) => state.push_toast(format!("Clipboard failed: {e}"), true),
                 }
             });
-        } else {
-            state.push_toast("Preview not ready yet.", true);
         }
     };
 
     view! {
-        <div class="view-stack">
-            <div class="view-header">
+        <div class="page page-wide">
+            <div class="page-header">
                 <div>
-                    <h1 class="view-title">"PC Passport Studio"</h1>
-                    <p class="view-subtitle">"Tamper-evident SHA-256 hardware proof cards for builds, marketplaces & Reddit / Discord"</p>
+                    <h1 class="page-title">"PC Passport"</h1>
                 </div>
                 <div class="header-actions">
                     <button
-                        class="btn btn-primary"
+                        class="btn btn-sm"
+                        on:click=move |_| show_markdown.update(|v| *v = !*v)
+                    >
+                        {move || if show_markdown.get() { "Show Card" } else { "View Markdown" }}
+                    </button>
+                    <button
+                        class="btn btn-primary btn-sm"
                         disabled=move || busy_export.get()
                         on:click=on_copy_png
                     >
-                        "Copy PNG to Clipboard"
+                        "Copy PNG"
                     </button>
                 </div>
             </div>
 
-            <div class="passport-workbench">
-                // Left Controls Column
-                <div class="card passport-controls">
-                    <div class="control-group">
-                        <label class="stat-label">"CARD ASPECT RATIO"</label>
-                        <div class="segmented-control">
+            <div class="passport-grid">
+                <div class="passport-controls">
+                    <div class="field-group">
+                        <label class="field-label">"Format"</label>
+                        <div class="segmented">
                             <button
                                 class=move || if aspect.get() == PassportAspect::Landscape { "seg-btn active" } else { "seg-btn" }
                                 on:click=move |_| aspect.set(PassportAspect::Landscape)
                             >
-                                "1200×630 Landscape"
+                                "Landscape"
                             </button>
                             <button
                                 class=move || if aspect.get() == PassportAspect::Portrait { "seg-btn active" } else { "seg-btn" }
                                 on:click=move |_| aspect.set(PassportAspect::Portrait)
                             >
-                                "1080×1350 Portrait"
+                                "Portrait"
                             </button>
                         </div>
                     </div>
 
-                    <div class="control-group">
-                        <label class="stat-label">"PASSPORT THEME"</label>
-                        <div class="theme-grid-4">
+                    <div class="field-group">
+                        <label class="field-label">"Card Theme"</label>
+                        <div class="theme-grid">
                             {[
                                 (PassportTheme::Obsidian, "theme-swatch-obsidian"),
                                 (PassportTheme::Cyber, "theme-swatch-cyber"),
@@ -197,7 +211,7 @@ pub fn PassportView(state: AppState) -> impl IntoView {
                                         on:click=move |_| theme.set(th)
                                     >
                                         <span class=format!("theme-swatch {swatch_cls}")></span>
-                                        <span class="theme-tile-name">{th.label()}</span>
+                                        <span>{th.label()}</span>
                                     </button>
                                 }
                             })
@@ -205,47 +219,48 @@ pub fn PassportView(state: AppState) -> impl IntoView {
                         </div>
                     </div>
 
-                    <div class="control-group">
-                        <label class="stat-label">"CUSTOM HEADER TITLE (OPTIONAL)"</label>
+                    <div class="field-group">
+                        <label class="field-label">"Title (optional)"</label>
                         <input
                             type="text"
                             class="text-input"
-                            placeholder="e.g. Custom 7800X3D + RTX 4080 Workstation"
+                            style="min-width: 0; width: 100%;"
+                            placeholder="e.g. Legion Pro 5 — Verified Specs"
                             prop:value=move || custom_title.get()
                             on:input=move |ev| custom_title.set(event_target_value(&ev))
                         />
                     </div>
 
-                    <div class="control-group">
-                        <label class="stat-label">"PRIVACY & TELEMETRY OPTIONS"</label>
-                        <label class="toggle-row">
+                    <div class="field-group">
+                        <label class="field-label">"Options"</label>
+                        <label class="check-row">
                             <input
                                 type="checkbox"
                                 prop:checked=move || hide_serials.get()
                                 on:change=move |ev| hide_serials.set(event_target_checked(&ev))
                             />
                             <div>
-                                <div class="toggle-title">"Hide Serials & Hostname"</div>
-                                <div class="muted small-label">"Redacts drive, RAM, battery serials & PC hostname before hashing."</div>
+                                <div>"Hide serials & hostname"</div>
+                                <div class="check-desc">"Redacts serial numbers before hashing."</div>
                             </div>
                         </label>
-                        <label class="toggle-row">
+                        <label class="check-row">
                             <input
                                 type="checkbox"
                                 prop:checked=move || include_benchmarks.get()
                                 on:change=move |ev| include_benchmarks.set(event_target_checked(&ev))
                             />
                             <div>
-                                <div class="toggle-title">"Include Pinned Benchmarks"</div>
-                                <div class="muted small-label">
+                                <div>"Include pinned benchmarks"</div>
+                                <div class="check-desc">
                                     {move || {
                                         let has_cpu = state.cpu_bench_result.get().is_some() && state.pin_cpu_bench.get();
                                         let has_disk = state.disk_bench_result.get().is_some() && state.pin_disk_bench.get();
                                         match (has_cpu, has_disk) {
-                                            (true, true) => "CPU & Storage benchmark results pinned.".into(),
-                                            (true, false) => "CPU benchmark result pinned.".into(),
-                                            (false, true) => "Storage benchmark result pinned.".into(),
-                                            (false, false) => "Run CPU or Storage benchmarks to pin scores.".to_string(),
+                                            (true, true) => "CPU & Storage pinned",
+                                            (true, false) => "CPU score pinned",
+                                            (false, true) => "Storage score pinned",
+                                            (false, false) => "Run a benchmark to include scores",
                                         }
                                     }}
                                 </div>
@@ -253,26 +268,19 @@ pub fn PassportView(state: AppState) -> impl IntoView {
                         </label>
                     </div>
 
-                    <div class="control-group">
-                        <label class="stat-label">"1-CLICK EXPORT"</label>
-                        <div class="export-actions-stack">
-                            <button
-                                class="btn btn-primary"
-                                disabled=move || busy_export.get()
-                                on:click=on_copy_png
-                            >
-                                "Copy PNG to Clipboard"
-                            </button>
+                    <div class="field-group">
+                        <label class="field-label">"Export"</label>
+                        <div class="export-stack">
                             <div class="export-row-2">
                                 <button
-                                    class="btn btn-ghost"
+                                    class="btn"
                                     disabled=move || busy_export.get()
                                     on:click=on_save_file("png", "rust-z-passport.png", "PNG Image", "png")
                                 >
                                     "Save PNG"
                                 </button>
                                 <button
-                                    class="btn btn-ghost"
+                                    class="btn"
                                     disabled=move || busy_export.get()
                                     on:click=on_save_file("pdf", "rust-z-passport.pdf", "PDF Document", "pdf")
                                 >
@@ -280,44 +288,24 @@ pub fn PassportView(state: AppState) -> impl IntoView {
                                 </button>
                             </div>
                             <div class="export-row-2">
-                                <button
-                                    class="btn btn-ghost"
-                                    on:click=on_copy_markdown
-                                >
-                                    "Copy Reddit Markdown"
+                                <button class="btn" on:click=on_copy_markdown>
+                                    "Copy Markdown"
                                 </button>
                                 <button
-                                    class="btn btn-orange"
+                                    class="btn"
                                     disabled=move || busy_export.get()
                                     on:click=on_save_file("json", "rust-z-passport.json", "Signed JSON Passport", "json")
                                 >
-                                    "Export Signed JSON"
+                                    "Save JSON"
                                 </button>
                             </div>
                         </div>
                     </div>
                 </div>
 
-                // Right Live 1:1 SVG Preview Stage
-                <div class="card passport-stage">
-                    <div class="card-header-row">
-                        <div class="stage-title-row">
-                            <h2 class="card-title">"Live 1:1 Vector Preview"</h2>
-                            <span class="chip chip-subtle metric-value">
-                                {move || aspect.get().label()}
-                            </span>
-                        </div>
-                        <button
-                            class="btn btn-sm btn-ghost"
-                            on:click=move |_| show_markdown.update(|v| *v = !*v)
-                        >
-                            {move || if show_markdown.get() { "Show SVG Card" } else { "Inspect Markdown" }}
-                        </button>
-                    </div>
-
+                <div class="passport-stage">
                     {move || preview_err.get().map(|err| view! {
-                        <div class="alert-banner alert-critical">
-                            <strong>"Passport Render Error: "</strong>
+                        <div class="notice notice-err">
                             <span>{err}</span>
                         </div>
                     })}
@@ -325,7 +313,7 @@ pub fn PassportView(state: AppState) -> impl IntoView {
                     <Show
                         when=move || !show_markdown.get()
                         fallback=move || view! {
-                            <pre class="markdown-preview metric-value">
+                            <pre class="markdown-preview mono">
                                 {move || preview.get().map(|p| p.markdown).unwrap_or_else(|| "Generating Markdown…".into())}
                             </pre>
                         }
@@ -343,36 +331,32 @@ pub fn PassportView(state: AppState) -> impl IntoView {
                                         <div class="svg-preview-inner" inner_html=prev.svg></div>
                                     }.into_any()
                                 } else if rendering.get() {
-                                    view! { <div class="empty-state">"Rendering vector passport card…"</div> }.into_any()
+                                    view! { <div class="empty-state">"Rendering preview…"</div> }.into_any()
                                 } else {
-                                    view! { <div class="empty-state">"No passport preview available."</div> }.into_any()
+                                    view! { <div class="empty-state">"Preview unavailable."</div> }.into_any()
                                 }
                             }}
                         </div>
                     </Show>
 
-                    // SHA-256 Verification Badge
                     {move || preview.get().map(|prev| {
                         let hash = prev.sha256_hex.clone();
                         let hash_copy = hash.clone();
                         view! {
-                            <div class="sha-badge-bar">
-                                <div class="sha-left">
-                                    <span class="chip sev-optimal">"SHA-256 VERIFIED"</span>
-                                    <code class="sha-hash metric-value">{hash}</code>
-                                </div>
+                            <div class="sha-line">
+                                <span class="sha-hash mono">{format!("SHA-256 · {hash}")}</span>
                                 <button
-                                    class="btn btn-sm btn-ghost"
+                                    class="btn-link"
                                     on:click=move |_| {
                                         let h = hash_copy.clone();
                                         wasm_bindgen_futures::spawn_local(async move {
                                             if tauri_api::copy_text_to_clipboard(&h).await.is_ok() {
-                                                state.push_toast("SHA-256 digest copied.", false);
+                                                state.push_toast("SHA-256 hash copied.", false);
                                             }
                                         });
                                     }
                                 >
-                                    "Copy Hash"
+                                    "Copy hash"
                                 </button>
                             </div>
                         }

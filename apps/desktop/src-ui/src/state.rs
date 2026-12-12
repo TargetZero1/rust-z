@@ -19,17 +19,6 @@ pub enum NavTab {
 }
 
 impl NavTab {
-    pub const ALL: [NavTab; 8] = [
-        NavTab::Overview,
-        NavTab::CpuBoard,
-        NavTab::Memory,
-        NavTab::Graphics,
-        NavTab::Storage,
-        NavTab::Benchmarks,
-        NavTab::BatteryPower,
-        NavTab::Passport,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
@@ -319,14 +308,18 @@ impl AppState {
                     state.snapshot.set(Some(snap));
                 }
                 Err(e) => {
-                    state.error_banner.set(Some(format!("Hardware probe failed: {e}")));
+                    state
+                        .error_banner
+                        .set(Some(format!("Hardware probe failed: {e}")));
                 }
             }
             match tauri_api::get_doctor_report().await {
                 Ok(report) => state.doctor.set(Some(report)),
                 Err(e) => {
                     if state.error_banner.get_untracked().is_none() {
-                        state.error_banner.set(Some(format!("Rig Doctor unavailable: {e}")));
+                        state
+                            .error_banner
+                            .set(Some(format!("Rig Doctor unavailable: {e}")));
                     }
                 }
             }
