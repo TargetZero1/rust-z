@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v1.0.0)"
+        required: false
+        type: string
+  # Re-enable automatic tag trigger once GitHub Actions billing is active:
+  # push:
+  #   tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Trunk & cargo-tauri
+        shell: pwsh
+        run: |
+          $tzip = "$env:TEMP\trunk.zip"
+          Invoke-WebRequest "https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-pc-windows-msvc.zip" -OutFile $tzip
+          Expand-Archive $tzip "$env:USERPROFILE\.cargo\bin" -Force
+          $czip = "$env:TEMP\cargo-tauri.zip"
+          Invoke-WebRequest "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/cargo-tauri-x86_64-pc-windows-msvc.zip" -OutFile $czip
+          Expand-Archive $czip "$env:USERPROFILE\.cargo\bin" -Force
+      - name: Build Rust-Z CLI + MCP Server
+        shell: pwsh
+        env:
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/rust-z"
+        run: cargo build --release -p rustz-cli
+      - name: Build Rust-Z Desktop Installers (NSIS + MSI + Portable)
+        working-directory: apps/desktop/src-tauri
+        shell: pwsh
+        env:
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/rust-z"
+        run: cargo tauri build
+      - name: Package release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path assets | Out-Null
+          Copy-Item "target\release\rustz.exe" "assets\rustz-cli-x86_64-pc-windows-msvc.exe"
+          Copy-Item "target\release\rustz-desktop.exe" "assets\Rust-Z-Portable.exe"
+          Copy-Item "target\release\bundle\nsis\*.exe" assets\
+          Copy-Item "target\release\bundle\msi\*.msi" assets\
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: assets/*

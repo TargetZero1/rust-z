@@ -1,0 +1,26 @@
+[package]
+name = "rustz-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust-Z — Pure-Rust All-in-One CPU-Z + GPU-Z + CrystalDiskInfo + CrystalDiskMark + Battery Health + Verified PC Passport Studio"
+
+[lib]
+name = "rustz_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+hw-model.workspace = true
+hw-decode.workspace = true
+hw-doctor.workspace = true
+hw-bench.workspace = true
+hw-card.workspace = true
+hw-win32.workspace = true
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2.9"
+tauri-plugin-single-instance = "2.5"
+serde.workspace = true
+serde_json.workspace = true

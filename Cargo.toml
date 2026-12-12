@@ -1,0 +1,78 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hw-model",
+    "crates/hw-db",
+    "crates/hw-win32",
+    "crates/hw-decode",
+    "crates/hw-doctor",
+    "crates/hw-bench",
+    "crates/hw-card",
+    "apps/cli",
+    "apps/desktop/src-tauri",
+]
+exclude = [
+    "apps/desktop/src-ui",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/TargetZero1/rust-z"
+homepage = "https://github.com/TargetZero1/rust-z"
+
+[workspace.dependencies]
+hw-model = { path = "crates/hw-model" }
+hw-db = { path = "crates/hw-db" }
+hw-win32 = { path = "crates/hw-win32" }
+hw-decode = { path = "crates/hw-decode" }
+hw-doctor = { path = "crates/hw-doctor" }
+hw-bench = { path = "crates/hw-bench" }
+hw-card = { path = "crates/hw-card" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+sha2 = "0.11"
+aes = "0.9"
+flate2 = "1"
+rayon = "1"
+rand_xoshiro = "0.8"
+rand_core = "0.9"
+hdrhistogram = "7"
+raw-cpuid = "11"
+smbios-lib = "0.9"
+sysinfo = "0.40"
+nvml-wrapper = "0.13"
+libloading = "0.9"
+resvg = "0.51"
+tiny-skia = "0.12"
+png = "0.18"
+base64 = "0.23"
+arboard = "3.7"
+clap = { version = "4", features = ["derive"] }
+ratatui = "0.30"
+crossterm = "0.29"
+windows = "0.62"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+overflow-checks = true
+
+[profile.release.package.hw-bench]
+opt-level = 3
+
+[profile.release.package.hw-card]
+opt-level = 3
+
+[profile.release.package.resvg]
+opt-level = 3
+
+[profile.release.package.tiny-skia]
+opt-level = 3

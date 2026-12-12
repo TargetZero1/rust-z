@@ -1,0 +1,24 @@
+[package]
+name = "rustz-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust-Z standalone CLI, live terminal dashboard, and 14-tool MCP server for PC hardware diagnostics, SMART health, benchmarks, and Verified PC Passports"
+
+[[bin]]
+name = "rustz"
+path = "src/main.rs"
+
+[dependencies]
+hw-model.workspace = true
+hw-db.workspace = true
+hw-win32.workspace = true
+hw-decode.workspace = true
+hw-doctor.workspace = true
+hw-bench.workspace = true
+hw-card.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true

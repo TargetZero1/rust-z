@@ -1,0 +1,9 @@
+[package]
+name = "hw-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust-Z compiled-in offline PCI subvendor, JEDEC DRAM, GPU spec (incl. RTX 50 ROPs), CPU codename, and benchmark reference database"
+
+[dependencies]
+hw-model.workspace = true

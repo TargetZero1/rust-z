@@ -1,0 +1,313 @@
+use crate::state::UiTheme;
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraceSeries {
+    pub label: String,
+    pub unit: String,
+    pub color: String,
+    pub values: Vec<f32>,
+    pub fixed_min: Option<f32>,
+    pub fixed_max: Option<f32>,
+}
+
+impl TraceSeries {
+    pub fn stats(&self) -> (f32, f32, f32, f32) {
+        if self.values.is_empty() {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
+        let cur = *self.values.last().unwrap_or(&0.0);
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        let mut sum = 0.0f32;
+        for &v in &self.values {
+            if v < min {
+                min = v;
+            }
+            if v > max {
+                max = v;
+            }
+            sum += v;
+        }
+        let avg = sum / self.values.len() as f32;
+        (cur, min, avg, max)
+    }
+}
+
+fn render_traces_on_canvas(
+    canvas: &web_sys::HtmlCanvasElement,
+    traces: &[TraceSeries],
+    theme: UiTheme,
+    height_px: f64,
+    show_grid: bool,
+    fill_area: bool,
+) {
+    let dpr = web_sys::window()
+        .map(|w| w.device_pixel_ratio())
+        .unwrap_or(1.0)
+        .clamp(1.0, 3.0);
+
+    let rect = canvas.get_bounding_client_rect();
+    let css_w = if rect.width() > 20.0 {
+        rect.width()
+    } else {
+        420.0
+    };
+    let css_h = if rect.height() > 16.0 {
+        rect.height()
+    } else {
+        height_px
+    };
+
+    let target_w = (css_w * dpr).round() as u32;
+    let target_h = (css_h * dpr).round() as u32;
+    if canvas.width() != target_w {
+        canvas.set_width(target_w);
+    }
+    if canvas.height() != target_h {
+        canvas.set_height(target_h);
+    }
+
+    let Ok(Some(ctx_val)) = canvas.get_context("2d") else {
+        return;
+    };
+    let Ok(ctx) = ctx_val.dyn_into::<web_sys::CanvasRenderingContext2d>() else {
+        return;
+    };
+
+    let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
+    ctx.clear_rect(0.0, 0.0, css_w, css_h);
+
+    let pad_x = if show_grid { 8.0 } else { 2.0 };
+    let pad_y = if show_grid { 10.0 } else { 4.0 };
+    let plot_w = (css_w - pad_x * 2.0).max(10.0);
+    let plot_h = (css_h - pad_y * 2.0).max(10.0);
+
+    // Subtle instrument gridlines
+    if show_grid {
+        let grid_color = match theme {
+            UiTheme::Obsidian => "rgba(148, 163, 184, 0.10)",
+            UiTheme::Lab => "rgba(15, 23, 42, 0.08)",
+        };
+        ctx.set_stroke_style_str(grid_color);
+        ctx.set_line_width(1.0);
+        for i in 0..=4 {
+            let y = pad_y + (plot_h * (i as f64) / 4.0);
+            ctx.begin_path();
+            ctx.move_to(pad_x, y.floor() + 0.5);
+            ctx.line_to(pad_x + plot_w, y.floor() + 0.5);
+            ctx.stroke();
+        }
+        for i in 0..=6 {
+            let x = pad_x + (plot_w * (i as f64) / 6.0);
+            ctx.begin_path();
+            ctx.move_to(x.floor() + 0.5, pad_y);
+            ctx.line_to(x.floor() + 0.5, pad_y + plot_h);
+            ctx.stroke();
+        }
+    }
+
+    // Draw each trace normalized to its own scale (multi-sensor oscilloscope)
+    for trace in traces {
+        if trace.values.is_empty() {
+            continue;
+        }
+        let (_, dmin, _, dmax) = trace.stats();
+        let mut vmin = trace.fixed_min.unwrap_or(dmin);
+        let mut vmax = trace.fixed_max.unwrap_or(dmax);
+        if (vmax - vmin).abs() < 1.0 {
+            vmin -= 2.0;
+            vmax += 2.0;
+        } else if trace.fixed_max.is_none() {
+            let margin = (vmax - vmin) * 0.12;
+            vmax += margin;
+            vmin = (vmin - margin * 0.5).max(if dmin >= 0.0 { 0.0 } else { vmin - margin });
+        }
+        let span = (vmax - vmin).max(0.001) as f64;
+
+        let n = trace.values.len();
+        let step_x = if n <= 1 {
+            plot_w
+        } else {
+            plot_w / (n - 1) as f64
+        };
+
+        // Optional translucent gradient fill under the primary curve
+        if fill_area && n >= 2 {
+            let grad = ctx.create_linear_gradient(0.0, pad_y, 0.0, pad_y + plot_h);
+            let _ = grad.add_color_stop(0.0, &with_alpha(&trace.color, 0.24));
+            let _ = grad.add_color_stop(1.0, &with_alpha(&trace.color, 0.0));
+
+            ctx.begin_path();
+            for (idx, &val) in trace.values.iter().enumerate() {
+                let x = pad_x + idx as f64 * step_x;
+                let norm = ((val - vmin) as f64 / span).clamp(0.0, 1.0);
+                let y = pad_y + plot_h * (1.0 - norm);
+                if idx == 0 {
+                    ctx.move_to(x, y);
+                } else {
+                    ctx.line_to(x, y);
+                }
+            }
+            let last_x = pad_x + (n - 1) as f64 * step_x;
+            ctx.line_to(last_x, pad_y + plot_h);
+            ctx.line_to(pad_x, pad_y + plot_h);
+            ctx.close_path();
+            ctx.set_fill_style_canvas_gradient(&grad);
+            ctx.fill();
+        }
+
+        // Crisp anti-aliased trace line
+        ctx.begin_path();
+        ctx.set_stroke_style_str(&trace.color);
+        ctx.set_line_width(if show_grid { 2.0 } else { 1.8 });
+        ctx.set_line_join("round");
+        ctx.set_line_cap("round");
+
+        let mut last_pt = (pad_x, pad_y + plot_h * 0.5);
+        for (idx, &val) in trace.values.iter().enumerate() {
+            let x = if n == 1 {
+                pad_x + plot_w
+            } else {
+                pad_x + idx as f64 * step_x
+            };
+            let norm = ((val - vmin) as f64 / span).clamp(0.0, 1.0);
+            let y = pad_y + plot_h * (1.0 - norm);
+            if idx == 0 {
+                if n == 1 {
+                    ctx.move_to(pad_x, y);
+                    ctx.line_to(x, y);
+                } else {
+                    ctx.move_to(x, y);
+                }
+            } else {
+                ctx.line_to(x, y);
+            }
+            last_pt = (x, y);
+        }
+        ctx.stroke();
+
+        // Live beacon dot at rightmost point
+        ctx.begin_path();
+        let _ = ctx.arc(last_pt.0, last_pt.1, if show_grid { 3.0 } else { 2.4 }, 0.0, std::f64::consts::TAU);
+        ctx.set_fill_style_str(&trace.color);
+        ctx.fill();
+    }
+}
+
+fn with_alpha(hex: &str, alpha: f32) -> String {
+    let clean = hex.trim_start_matches('#');
+    if clean.len() == 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&clean[0..2], 16),
+            u8::from_str_radix(&clean[2..4], 16),
+            u8::from_str_radix(&clean[4..6], 16),
+        )
+    {
+        return format!("rgba({r}, {g}, {b}, {alpha:.2})");
+    }
+    format!("rgba(34, 211, 238, {alpha:.2})")
+}
+
+/// Multi-trace precision instrument oscilloscope backed by HTML5 `<canvas>` with live CUR/MIN/AVG/MAX legend.
+#[component]
+pub fn OscilloscopeCanvas(
+    traces: Signal<Vec<TraceSeries>>,
+    theme: RwSignal<UiTheme>,
+    #[prop(default = 190)] height_px: u32,
+    #[prop(default = true)] show_legend: bool,
+) -> impl IntoView {
+    let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
+
+    Effect::new(move |_| {
+        let data = traces.get();
+        let current_theme = theme.get();
+        if let Some(canvas) = canvas_ref.get() {
+            let fill = data.len() <= 2;
+            render_traces_on_canvas(&canvas, &data, current_theme, height_px as f64, true, fill);
+        }
+    });
+
+    view! {
+        <div class="scope-wrap">
+            <div class="scope-canvas-box" style=format!("height: {height_px}px;")>
+                <canvas node_ref=canvas_ref class="scope-canvas"></canvas>
+            </div>
+            <Show when=move || show_legend>
+                <div class="scope-legend-table">
+                    <div class="scope-legend-head">
+                        <span>"SENSOR"</span>
+                        <span class="num-col">"CUR"</span>
+                        <span class="num-col">"MIN"</span>
+                        <span class="num-col">"AVG"</span>
+                        <span class="num-col">"MAX"</span>
+                    </div>
+                    {move || {
+                        traces.get().into_iter().map(|t| {
+                            let (cur, min, avg, max) = t.stats();
+                            let has_data = !t.values.is_empty();
+                            let unit = t.unit.clone();
+                            let fmt = |v: f32| {
+                                if !has_data {
+                                    "—".to_string()
+                                } else if unit == "MHz" || unit == "%" {
+                                    format!("{v:.0}{unit}")
+                                } else {
+                                    format!("{v:.1}{unit}")
+                                }
+                            };
+                            view! {
+                                <div class="scope-legend-row">
+                                    <span class="scope-legend-name">
+                                        <span class="trace-dot" style=format!("background: {};", t.color)></span>
+                                        {t.label}
+                                    </span>
+                                    <span class="metric-value num-col">{fmt(cur)}</span>
+                                    <span class="metric-value num-col muted">{fmt(min)}</span>
+                                    <span class="metric-value num-col muted">{fmt(avg)}</span>
+                                    <span class="metric-value num-col">{fmt(max)}</span>
+                                </div>
+                            }
+                        }).collect_view()
+                    }}
+                </div>
+            </Show>
+        </div>
+    }
+}
+
+/// Compact single-trace `<canvas>` sparkline for dashboard telemetry cards.
+#[component]
+pub fn SparklineCanvas(
+    values: Signal<Vec<f32>>,
+    color: &'static str,
+    theme: RwSignal<UiTheme>,
+    #[prop(default = 52)] height_px: u32,
+    #[prop(optional)] fixed_min: Option<f32>,
+    #[prop(optional)] fixed_max: Option<f32>,
+) -> impl IntoView {
+    let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
+
+    Effect::new(move |_| {
+        let vals = values.get();
+        let current_theme = theme.get();
+        if let Some(canvas) = canvas_ref.get() {
+            let series = vec![TraceSeries {
+                label: String::new(),
+                unit: String::new(),
+                color: color.to_string(),
+                values: vals,
+                fixed_min,
+                fixed_max,
+            }];
+            render_traces_on_canvas(&canvas, &series, current_theme, height_px as f64, false, true);
+        }
+    });
+
+    view! {
+        <div class="sparkline-box" style=format!("height: {height_px}px;")>
+            <canvas node_ref=canvas_ref class="scope-canvas"></canvas>
+        </div>
+    }
+}

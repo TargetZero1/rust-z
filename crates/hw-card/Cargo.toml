@@ -1,0 +1,19 @@
+[package]
+name = "hw-card"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust-Z tamper-evident Verified PC Passport renderer (SVG, 2x PNG, PDF, Markdown, SHA-256 verification)"
+
+[dependencies]
+hw-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+resvg.workspace = true
+tiny-skia.workspace = true
+png.workspace = true
+arboard.workspace = true
+chrono.workspace = true
+base64.workspace = true
+flate2.workspace = true

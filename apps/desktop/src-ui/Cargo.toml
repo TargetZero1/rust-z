@@ -1,0 +1,42 @@
+[package]
+name = "rustz-ui"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "Rust-Z — 100% Pure-Rust WebAssembly (Leptos 0.8) Precision Hardware Instrument UI for Tauri 2"
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde-wasm-bindgen = "0.6"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlCanvasElement",
+    "CanvasRenderingContext2d",
+    "CanvasGradient",
+    "HtmlInputElement",
+    "HtmlSelectElement",
+    "Storage",
+    "Navigator",
+    "Clipboard",
+    "DomRect",
+    "KeyboardEvent",
+    "MouseEvent",
+    "CssStyleDeclaration",
+    "EventTarget",
+    "Performance",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

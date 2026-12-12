@@ -1,0 +1,10 @@
+[package]
+name = "hw-doctor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust-Z automated Rig Doctor diagnostics, weighted health scoring, and buyer verdict engine"
+
+[dependencies]
+hw-model.workspace = true
+hw-db.workspace = true
