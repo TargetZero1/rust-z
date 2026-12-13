@@ -768,6 +768,14 @@ pub async fn toggle_mini_hud() -> Result<bool, String> {
     tauri_invoke("cmd_toggle_mini_hud", &serde_json::json!({})).await
 }
 
+pub async fn is_mini_hud_open() -> Result<bool, String> {
+    tauri_invoke("cmd_is_mini_hud_open", &serde_json::json!({})).await
+}
+
+pub async fn set_window_theme(dark: bool) -> Result<(), String> {
+    tauri_invoke_unit("cmd_set_window_theme", &serde_json::json!({ "dark": dark })).await
+}
+
 pub async fn pick_open_file(filter_name: &str, exts: &[&str]) -> Option<String> {
     let args = serde_json::json!({
         "options": {

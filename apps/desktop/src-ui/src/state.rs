@@ -225,6 +225,9 @@ pub struct AppState {
     pub cpu_bench_result: RwSignal<Option<CpuBenchResult>>,
     pub disk_bench_result: RwSignal<Option<DiskBenchResult>>,
     pub mem_bench_result: RwSignal<Option<MemoryBenchResult>>,
+    pub disk_running: RwSignal<bool>,
+    pub cpu_running: RwSignal<bool>,
+    pub mem_running: RwSignal<bool>,
     pub bench_history: RwSignal<Vec<BenchHistoryEntry>>,
     pub mini_hud_open: RwSignal<bool>,
     pub pin_cpu_bench: RwSignal<bool>,
@@ -233,6 +236,8 @@ pub struct AppState {
     pub selected_drive_idx: RwSignal<usize>,
     pub selected_dimm_idx: RwSignal<Option<usize>>,
     pub mask_serials_ui: RwSignal<bool>,
+    gpu_auto_selected: RwSignal<bool>,
+    drive_auto_selected: RwSignal<bool>,
 }
 
 const KEY_THEME: &str = "rustz_theme";
@@ -245,6 +250,10 @@ impl AppState {
             _ => UiTheme::Obsidian,
         };
         tauri_api::set_document_theme(initial_theme.as_str());
+        let initial_dark = initial_theme == UiTheme::Obsidian;
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = tauri_api::set_window_theme(initial_dark).await;
+        });
 
         let initial_poll = tauri_api::storage_get(KEY_POLL_MS)
             .and_then(|s| s.parse::<u32>().ok())
@@ -266,6 +275,9 @@ impl AppState {
             cpu_bench_result: RwSignal::new(None),
             disk_bench_result: RwSignal::new(None),
             mem_bench_result: RwSignal::new(None),
+            disk_running: RwSignal::new(false),
+            cpu_running: RwSignal::new(false),
+            mem_running: RwSignal::new(false),
             bench_history: RwSignal::new(Vec::new()),
             mini_hud_open: RwSignal::new(false),
             pin_cpu_bench: RwSignal::new(true),
@@ -274,6 +286,8 @@ impl AppState {
             selected_drive_idx: RwSignal::new(0),
             selected_dimm_idx: RwSignal::new(None),
             mask_serials_ui: RwSignal::new(true),
+            gpu_auto_selected: RwSignal::new(false),
+            drive_auto_selected: RwSignal::new(false),
         }
     }
 
@@ -282,6 +296,10 @@ impl AppState {
         self.theme.set(next);
         tauri_api::set_document_theme(next.as_str());
         tauri_api::storage_set(KEY_THEME, next.as_str());
+        let dark = next == UiTheme::Obsidian;
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = tauri_api::set_window_theme(dark).await;
+        });
     }
 
     pub fn set_poll(&self, ms: u32) {
@@ -323,6 +341,30 @@ impl AppState {
                             .or_else(|| (!snap.memory.slots.is_empty()).then_some(0));
                         state.selected_dimm_idx.set(first_pop);
                     }
+                    // Auto-select primary discrete GPU (matches backend live telemetry target)
+                    if !state.gpu_auto_selected.get_untracked() && !snap.gpus.is_empty() {
+                        let dgpu = snap
+                            .gpus
+                            .iter()
+                            .position(|g| !g.is_integrated)
+                            .unwrap_or(0);
+                        state.selected_gpu_idx.set(dgpu);
+                        state.gpu_auto_selected.set(true);
+                    }
+                    // Auto-select primary OS drive (C:) to match backend live SSD temp
+                    if !state.drive_auto_selected.get_untracked() && !snap.drives.is_empty() {
+                        let os_drive = snap
+                            .drives
+                            .iter()
+                            .position(|d| {
+                                d.drive_letters
+                                    .iter()
+                                    .any(|l| l.eq_ignore_ascii_case("C:"))
+                            })
+                            .unwrap_or(0);
+                        state.selected_drive_idx.set(os_drive);
+                        state.drive_auto_selected.set(true);
+                    }
                     state.history.update(|h| h.seed_from_snapshot(&snap));
                     state.snapshot.set(Some(snap));
                 }
@@ -352,6 +394,11 @@ impl AppState {
             if let Ok(sample) = tauri_api::sample_live().await {
                 state.history.update(|h| h.push_sample(&sample));
                 state.live_sample.set(Some(sample));
+            }
+            if let Ok(hud_open) = tauri_api::is_mini_hud_open().await
+                && state.mini_hud_open.get_untracked() != hud_open
+            {
+                state.mini_hud_open.set(hud_open);
             }
         });
     }

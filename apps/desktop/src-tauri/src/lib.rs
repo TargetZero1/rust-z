@@ -49,11 +49,24 @@ impl Default for BenchProgress {
 
 struct AppState {
     backend: Arc<WindowsHardwareBackend>,
+    last_snapshot: Arc<Mutex<Option<SystemSnapshot>>>,
     disk_cancel: Arc<AtomicBool>,
     cpu_cancel: Arc<AtomicBool>,
     mem_cancel: Arc<AtomicBool>,
     bench_progress: Arc<Mutex<BenchProgress>>,
     stress: Arc<StressController>,
+}
+
+fn cached_or_probe_snapshot(
+    backend: &WindowsHardwareBackend,
+    cache: &Mutex<Option<SystemSnapshot>>,
+) -> Result<SystemSnapshot, hw_model::HwError> {
+    if let Some(snap) = cache.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(snap);
+    }
+    let fresh = backend.snapshot()?;
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(fresh.clone());
+    Ok(fresh)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,7 +117,7 @@ fn toggle_mini_hud_window(app: &tauri::AppHandle) -> Result<bool, String> {
         WebviewUrl::App("index.html?mode=hud".into()),
     )
     .title("Rust-Z Mini HUD")
-    .inner_size(560.0, 46.0)
+    .inner_size(640.0, 44.0)
     .decorations(false)
     .always_on_top(true)
     .skip_taskbar(true)
@@ -119,17 +132,23 @@ fn toggle_mini_hud_window(app: &tauri::AppHandle) -> Result<bool, String> {
 #[tauri::command]
 async fn cmd_get_snapshot(state: State<'_, AppState>) -> Result<SystemSnapshot, String> {
     let backend = Arc::clone(&state.backend);
-    tauri::async_runtime::spawn_blocking(move || backend.snapshot())
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+    let cache = Arc::clone(&state.last_snapshot);
+    tauri::async_runtime::spawn_blocking(move || {
+        let snap = backend.snapshot()?;
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(snap.clone());
+        Ok::<SystemSnapshot, hw_model::HwError>(snap)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn cmd_get_doctor_report(state: State<'_, AppState>) -> Result<DoctorReport, String> {
     let backend = Arc::clone(&state.backend);
+    let cache = Arc::clone(&state.last_snapshot);
     tauri::async_runtime::spawn_blocking(move || {
-        let snap = backend.snapshot()?;
+        let snap = cached_or_probe_snapshot(&backend, &cache)?;
         Ok::<DoctorReport, hw_model::HwError>(evaluate_rig(&snap))
     })
     .await
@@ -185,11 +204,12 @@ async fn cmd_run_disk_bench(
     );
 
     let backend = Arc::clone(&state.backend);
+    let cache = Arc::clone(&state.last_snapshot);
     let cancel = Arc::clone(&state.disk_cancel);
     let progress = Arc::clone(&state.bench_progress);
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let snap = backend.snapshot().ok();
+        let snap = cached_or_probe_snapshot(&backend, &cache).ok();
         let target = if target_path.trim().is_empty() {
             std::env::temp_dir()
         } else {
@@ -377,8 +397,9 @@ async fn cmd_render_passport_svg(
     disk_bench: Option<DiskBenchResult>,
 ) -> Result<PassportPreview, String> {
     let backend = Arc::clone(&state.backend);
+    let cache = Arc::clone(&state.last_snapshot);
     tauri::async_runtime::spawn_blocking(move || {
-        let snap = backend.snapshot()?;
+        let snap = cached_or_probe_snapshot(&backend, &cache)?;
         let doctor = evaluate_rig(&snap);
         let signed = build_signed_passport(&snap, &doctor, cpu_bench, disk_bench, &options);
         let svg = render_passport_svg(&signed, &options);
@@ -404,8 +425,9 @@ async fn cmd_export_passport(
     disk_bench: Option<DiskBenchResult>,
 ) -> Result<String, String> {
     let backend = Arc::clone(&state.backend);
+    let cache = Arc::clone(&state.last_snapshot);
     tauri::async_runtime::spawn_blocking(move || {
-        let snap = backend.snapshot()?;
+        let snap = cached_or_probe_snapshot(&backend, &cache)?;
         let doctor = evaluate_rig(&snap);
         let signed = build_signed_passport(&snap, &doctor, cpu_bench, disk_bench, &options);
 
@@ -524,6 +546,20 @@ fn cmd_toggle_mini_hud(app: tauri::AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn cmd_is_mini_hud_open(app: tauri::AppHandle) -> bool {
+    app.get_webview_window(MINI_HUD_LABEL).is_some()
+}
+
+#[tauri::command]
+fn cmd_set_window_theme(app: tauri::AppHandle, dark: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        let theme = if dark { Theme::Dark } else { Theme::Light };
+        win.set_theme(Some(theme)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn cmd_elevate_admin(app: tauri::AppHandle) -> Result<(), String> {
     hw_win32::privilege::relaunch_elevated().map_err(|e| e.to_string())?;
     app.exit(0);
@@ -533,6 +569,7 @@ fn cmd_elevate_admin(app: tauri::AppHandle) -> Result<(), String> {
 pub fn run() {
     let state = AppState {
         backend: Arc::new(WindowsHardwareBackend::new()),
+        last_snapshot: Arc::new(Mutex::new(None)),
         disk_cancel: Arc::new(AtomicBool::new(false)),
         cpu_cancel: Arc::new(AtomicBool::new(false)),
         mem_cancel: Arc::new(AtomicBool::new(false)),
@@ -550,6 +587,17 @@ pub fn run() {
                 let _ = win.set_focus();
             }
         }))
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                let app = window.app_handle();
+                let _ = app.state::<AppState>().stress.stop();
+                if let Some(hud) = app.get_webview_window(MINI_HUD_LABEL) {
+                    let _ = hud.close();
+                }
+            }
+        })
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Open Rust-Z", true, None::<&str>)?;
             let hud_item =
@@ -617,6 +665,8 @@ pub fn run() {
             cmd_verify_passport_file,
             cmd_export_csv_log,
             cmd_toggle_mini_hud,
+            cmd_is_mini_hud_open,
+            cmd_set_window_theme,
             cmd_elevate_admin,
         ])
         .run(tauri::generate_context!())

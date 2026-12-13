@@ -396,6 +396,11 @@ pub fn OscilloscopeCanvas(
                     }
                     let snap_idx = sample_index_for_ratio(max_n, ratio);
                     let age_secs = (max_n - 1).saturating_sub(snap_idx);
+                    let age_label = if age_secs >= 60 {
+                        format!("-{}m {:02}s", age_secs / 60, age_secs % 60)
+                    } else {
+                        format!("-{age_secs}s")
+                    };
                     let pos_style = if ratio > 0.55 {
                         "left: 10px; right: auto;"
                     } else {
@@ -419,10 +424,25 @@ pub fn OscilloscopeCanvas(
 
                     Some(view! {
                         <div class="scope-tooltip mono" style=pos_style>
-                            <span class="scope-tooltip-age">{format!("-{age_secs}s")}</span>
+                            <span class="scope-tooltip-age">{age_label}</span>
                             {entries}
                         </div>
                     })
+                }}
+                {move || {
+                    let all = traces.get();
+                    if all.is_empty() || all.iter().all(|t| t.values.is_empty()) {
+                        return Some(view! {
+                            <div class="scope-empty-msg mono">"Sampling live telemetry…"</div>
+                        });
+                    }
+                    let hidden = hidden_labels.get();
+                    if all.iter().all(|t| hidden.contains(&t.label)) {
+                        return Some(view! {
+                            <div class="scope-empty-msg mono">"All traces muted — click a sensor below to show"</div>
+                        });
+                    }
+                    None
                 }}
             </div>
             <Show when=move || show_legend>

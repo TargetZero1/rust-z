@@ -45,6 +45,14 @@ pub fn BatteryPowerView(state: AppState) -> impl IntoView {
         <div class="page">
             <div class="page-header">
                 <h1 class="page-title">"Battery & Power"</h1>
+                <div class="header-actions">
+                    <button
+                        class="btn btn-sm"
+                        on:click=move |_| state.mask_serials_ui.update(|m| *m = !*m)
+                    >
+                        {move || if state.mask_serials_ui.get() { "Show serials" } else { "Mask serials" }}
+                    </button>
+                </div>
             </div>
 
             {move || {
@@ -52,15 +60,17 @@ pub fn BatteryPowerView(state: AppState) -> impl IntoView {
                     return view! { <div class="panel empty-state">"Reading power and battery state…"</div> }.into_any();
                 };
                 let bat = snap.battery;
-                let live = state.live_sample.get();
                 let power_saver = bat.power_plan.to_ascii_lowercase().contains("power saver");
 
                 if !bat.present {
                     let cpu_w = snap.cpu.package_power_w.unwrap_or(0.0);
-                    let gpu_w = live.as_ref().and_then(|l| l.gpu_power_w)
-                        .or_else(|| snap.gpus.first().and_then(|g| g.power_draw_w))
+                    let fb_gpu_w = snap
+                        .gpus
+                        .iter()
+                        .find(|g| !g.is_integrated)
+                        .or_else(|| snap.gpus.first())
+                        .and_then(|g| g.power_draw_w)
                         .unwrap_or(0.0);
-                    let total_est_w = cpu_w + gpu_w;
 
                     return view! {
                         {power_saver.then(|| view! {
@@ -79,7 +89,19 @@ pub fn BatteryPowerView(state: AppState) -> impl IntoView {
                                 <div class="metric-cell">
                                     <span class="micro-label">"Est. CPU + GPU Draw"</span>
                                     <span class="metric-big mono">
-                                        {if total_est_w > 0.1 { format!("{total_est_w:.1} W") } else { "—".into() }}
+                                        {move || {
+                                            let gpu_w = state
+                                                .live_sample
+                                                .get()
+                                                .and_then(|l| l.gpu_power_w)
+                                                .unwrap_or(fb_gpu_w);
+                                            let total_est_w = cpu_w + gpu_w;
+                                            if total_est_w > 0.1 {
+                                                format!("{total_est_w:.1} W")
+                                            } else {
+                                                "—".into()
+                                            }
+                                        }}
                                     </span>
                                 </div>
                             </div>
@@ -89,14 +111,20 @@ pub fn BatteryPowerView(state: AppState) -> impl IntoView {
                             <div class="panel-head">
                                 <h3 class="panel-title">"Live GPU Power"</h3>
                             </div>
-                            <OscilloscopeCanvas traces=desktop_power_traces theme=state.theme height_px=175 show_legend=true/>
+                            <OscilloscopeCanvas
+                                traces=desktop_power_traces
+                                theme=state.theme
+                                height_px=175
+                                show_legend=true
+                                on_reset=Callback::new(move |_| state.reset_history())
+                            />
                         </div>
                     }.into_any();
                 }
 
-                let live_w = live.as_ref().and_then(|l| l.battery_power_w).or(bat.power_rate_w);
-                let live_charge = live.as_ref().and_then(|l| l.battery_charge_pct).unwrap_or(bat.charge_pct);
-                let masked = state.mask_serials_ui.get();
+                let fb_power_w = bat.power_rate_w;
+                let fb_charge = bat.charge_pct;
+                let serial_raw = bat.serial_number.clone();
                 let status_txt = if bat.charging {
                     "Charging"
                 } else if bat.on_ac {
@@ -135,7 +163,16 @@ pub fn BatteryPowerView(state: AppState) -> impl IntoView {
 
                                 <div class="hud-big-stack">
                                     <div class="hud-stat">
-                                        <span class="hud-stat-val mono steel-text">{format!("{live_charge:.0}%")}</span>
+                                        <span class="hud-stat-val mono steel-text">
+                                            {move || {
+                                                let live_charge = state
+                                                    .live_sample
+                                                    .get()
+                                                    .and_then(|l| l.battery_charge_pct)
+                                                    .unwrap_or(fb_charge);
+                                                format!("{live_charge:.0}%")
+                                            }}
+                                        </span>
                                         <span class="hud-stat-lbl">{format!("Charge · {} mWh", bat.current_capacity_mwh)}</span>
                                     </div>
                                     <div class="hud-stat">
@@ -146,7 +183,14 @@ pub fn BatteryPowerView(state: AppState) -> impl IntoView {
                                     </div>
                                     <div class="hud-stat">
                                         <span class="hud-stat-val mono">
-                                            {live_w.map(|w| format!("{w:+.1} W")).unwrap_or_else(|| "—".into())}
+                                            {move || {
+                                                let live_w = state
+                                                    .live_sample
+                                                    .get()
+                                                    .and_then(|l| l.battery_power_w)
+                                                    .or(fb_power_w);
+                                                live_w.map(|w| format!("{w:+.1} W")).unwrap_or_else(|| "—".into())
+                                            }}
                                         </span>
                                         <span class="hud-stat-lbl">
                                             {bat.estimated_minutes.map(format_minutes_hm).unwrap_or_else(|| if bat.on_ac { "AC Connected".into() } else { "Power Rate".into() })}
@@ -191,7 +235,10 @@ pub fn BatteryPowerView(state: AppState) -> impl IntoView {
                                 </div>
                                 <div class="kv-row">
                                     <span class="kv-k">"Serial Number"</span>
-                                    <span class="kv-v mono"><span class="kv-arrow">"→"</span>{mask_serial(&bat.serial_number, masked)}</span>
+                                    <span class="kv-v mono">
+                                        <span class="kv-arrow">"→"</span>
+                                        {move || mask_serial(&serial_raw, state.mask_serials_ui.get())}
+                                    </span>
                                 </div>
                             </div>
                         </div>
@@ -200,7 +247,13 @@ pub fn BatteryPowerView(state: AppState) -> impl IntoView {
                             <div class="panel-head">
                                 <h3 class="panel-title">"Live Power Rate"</h3>
                             </div>
-                            <OscilloscopeCanvas traces=battery_watt_traces theme=state.theme height_px=175 show_legend=true/>
+                            <OscilloscopeCanvas
+                                traces=battery_watt_traces
+                                theme=state.theme
+                                height_px=175
+                                show_legend=true
+                                on_reset=Callback::new(move |_| state.reset_history())
+                            />
                         </div>
                     </div>
                 }.into_any()

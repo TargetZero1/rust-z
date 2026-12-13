@@ -106,15 +106,15 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
     let target_path = RwSignal::new("C:\\".to_string());
     let preset = RwSignal::new(DiskBenchPreset::Quick);
     let wear_estimate = RwSignal::new(Option::<DiskWearEstimate>::None);
-    let disk_running = RwSignal::new(false);
+    let disk_running = state.disk_running;
 
     // CPU bench state
-    let cpu_running = RwSignal::new(false);
+    let cpu_running = state.cpu_running;
     let cpu_chart_metric = RwSignal::new(CpuChartMetric::MultiCore);
 
     // Memory bench state
     let mem_block_mb = RwSignal::new(256usize);
-    let mem_running = RwSignal::new(false);
+    let mem_running = state.mem_running;
 
     // Live shared benchmark progress state
     let bench_progress = RwSignal::new(BenchProgress::default());
@@ -165,6 +165,12 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                     && let Some(m) = StressMode::from_backend_key(&st.mode)
                 {
                     stress_mode.set(m);
+                    if !disk_running.get_untracked()
+                        && !cpu_running.get_untracked()
+                        && !mem_running.get_untracked()
+                    {
+                        mode.set(BenchMode::Stress);
+                    }
                 }
                 stress_status.set(st);
             }
@@ -1066,10 +1072,19 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                         {move || {
                             let st = stress_status.get();
                             st.running.then(|| view! {
-                                <span class="status-pill sev-caution">
-                                    <span class="status-dot"></span>
-                                    <span>{format!("Active: {}", st.mode)}</span>
-                                </span>
+                                <div class="header-actions">
+                                    <span class="status-pill sev-caution">
+                                        <span class="status-dot"></span>
+                                        <span>{format!("Active: {}", st.mode)}</span>
+                                    </span>
+                                    <button
+                                        class="btn btn-danger btn-sm"
+                                        disabled=move || stress_busy.get()
+                                        on:click=stop_backend_stress
+                                    >
+                                        "■ Stop"
+                                    </button>
+                                </div>
                             })
                         }}
                     </div>
@@ -1081,7 +1096,13 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                                 view! {
                                     <button
                                         class=move || if stress_mode.get() == sm { "preset-btn stress-mode-card active" } else { "preset-btn stress-mode-card" }
-                                        disabled=move || stress_status.with(|s| s.running) && sm != stress_mode.get() && sm != StressMode::GpuBurn
+                                        disabled=move || {
+                                            stress_status.with(|s| {
+                                                s.running
+                                                    && sm != StressMode::GpuBurn
+                                                    && StressMode::from_backend_key(&s.mode) != Some(sm)
+                                            })
+                                        }
                                         on:click=move |_| stress_mode.set(sm)
                                     >
                                         <span class="preset-name">{sm.label()}</span>

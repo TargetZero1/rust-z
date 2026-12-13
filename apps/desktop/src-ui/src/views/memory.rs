@@ -7,7 +7,7 @@ use leptos::prelude::*;
 
 #[component]
 pub fn MemoryView(state: AppState) -> impl IntoView {
-    let mem_bench_running = RwSignal::new(false);
+    let mem_bench_running = state.mem_running;
 
     let mem_activity = Signal::derive(move || {
         let (u, t) = state

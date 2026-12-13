@@ -25,6 +25,7 @@ pub fn PassportView(state: AppState) -> impl IntoView {
     let preview = RwSignal::new(Option::<PassportPreview>::None);
     let rendering = RwSignal::new(false);
     let preview_err = RwSignal::new(Option::<String>::None);
+    let render_gen = RwSignal::new(0u64);
     let busy_export = RwSignal::new(false);
     let show_markdown = RwSignal::new(false);
 
@@ -92,10 +93,16 @@ pub fn PassportView(state: AppState) -> impl IntoView {
             None
         };
 
+        let seq = render_gen.get_untracked().wrapping_add(1);
+        render_gen.set(seq);
         rendering.set(true);
         preview_err.set(None);
         wasm_bindgen_futures::spawn_local(async move {
-            match tauri_api::render_passport_svg(opts, cpu, disk).await {
+            let res = tauri_api::render_passport_svg(opts, cpu, disk).await;
+            if render_gen.get_untracked() != seq {
+                return;
+            }
+            match res {
                 Ok(prev) => preview.set(Some(prev)),
                 Err(e) => preview_err.set(Some(e)),
             }

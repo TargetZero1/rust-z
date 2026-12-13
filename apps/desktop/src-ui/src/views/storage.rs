@@ -96,6 +96,16 @@ pub fn StorageView(state: AppState) -> impl IntoView {
                 }
 
                 let idx = state.selected_drive_idx.get().min(snap.drives.len() - 1);
+                let live_drive_idx = snap
+                    .drives
+                    .iter()
+                    .position(|d| {
+                        d.drive_letters
+                            .iter()
+                            .any(|l| l.eq_ignore_ascii_case("C:"))
+                    })
+                    .unwrap_or(0);
+                let is_live_drive = idx == live_drive_idx;
                 let drive = snap.drives[idx].clone();
                 let csv_payload = build_smart_csv(&drive);
                 let has_attrs = !drive.attributes.is_empty();
@@ -203,7 +213,7 @@ pub fn StorageView(state: AppState) -> impl IntoView {
                                     <div class="hud-stat">
                                         <span class="hud-stat-val mono">
                                             {move || {
-                                                let live_t = if idx == 0 {
+                                                let live_t = if is_live_drive {
                                                     state
                                                         .live_sample
                                                         .get()
@@ -216,7 +226,7 @@ pub fn StorageView(state: AppState) -> impl IntoView {
                                             }}
                                         </span>
                                         <span class="hud-stat-lbl">
-                                            {if idx == 0 { "Temperature (Live)" } else { "Temperature" }}
+                                            {if is_live_drive { "Temperature (Live)" } else { "Temperature" }}
                                         </span>
                                     </div>
                                     <div class="hud-stat">

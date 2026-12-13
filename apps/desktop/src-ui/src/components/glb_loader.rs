@@ -1,7 +1,14 @@
 use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;
+
+thread_local! {
+    static GLB_CACHE: RefCell<HashMap<String, Rc<ParsedGlb>>> = RefCell::new(HashMap::new());
+}
 
 #[derive(Debug, Clone)]
 pub struct GlbMaterial {
@@ -42,9 +49,14 @@ pub struct ParsedGlb {
     pub draws: Vec<GlbNodeDraw>,
     pub materials: Vec<GlbMaterial>,
     pub images: Vec<GlbImage>,
+    /// Geometric center of the scene in world space (used to pivot orbit cleanly)
+    pub center: [f32; 3],
 }
 
-pub async fn fetch_glb(url: &str) -> Result<ParsedGlb, String> {
+pub async fn fetch_glb(url: &str) -> Result<Rc<ParsedGlb>, String> {
+    if let Some(cached) = GLB_CACHE.with(|c| c.borrow().get(url).cloned()) {
+        return Ok(cached);
+    }
     let win = web_sys::window().ok_or("no window")?;
     let resp_val = JsFuture::from(win.fetch_with_str(url))
         .await
@@ -58,7 +70,11 @@ pub async fn fetch_glb(url: &str) -> Result<ParsedGlb, String> {
         .map_err(|e| format!("array_buffer: {e:?}"))?;
     let arr = js_sys::Uint8Array::new(&buf_val);
     let bytes = arr.to_vec();
-    parse_glb(&bytes)
+    let parsed = Rc::new(parse_glb(&bytes)?);
+    GLB_CACHE.with(|c| {
+        c.borrow_mut().insert(url.to_string(), Rc::clone(&parsed));
+    });
+    Ok(parsed)
 }
 
 pub async fn decode_image_bytes(
@@ -221,11 +237,48 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, String> {
         );
     }
 
+    let center = compute_world_center(&draws);
+
     Ok(ParsedGlb {
         draws,
         materials,
         images,
+        center,
     })
+}
+
+fn compute_world_center(draws: &[GlbNodeDraw]) -> [f32; 3] {
+    let mut bmin = [f32::INFINITY; 3];
+    let mut bmax = [f32::NEG_INFINITY; 3];
+    let mut any = false;
+
+    for d in draws {
+        let m = &d.world_matrix;
+        for p in &d.primitives {
+            for v in p.vertices.chunks_exact(8) {
+                let x = m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12];
+                let y = m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13];
+                let z = m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14];
+                bmin[0] = bmin[0].min(x);
+                bmin[1] = bmin[1].min(y);
+                bmin[2] = bmin[2].min(z);
+                bmax[0] = bmax[0].max(x);
+                bmax[1] = bmax[1].max(y);
+                bmax[2] = bmax[2].max(z);
+                any = true;
+            }
+        }
+    }
+
+    if any {
+        [
+            (bmin[0] + bmax[0]) * 0.5,
+            (bmin[1] + bmax[1]) * 0.5,
+            (bmin[2] + bmax[2]) * 0.5,
+        ]
+    } else {
+        [0.0, 0.0, 0.0]
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

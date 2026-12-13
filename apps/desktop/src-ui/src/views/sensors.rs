@@ -790,7 +790,7 @@ pub fn SensorsView(state: AppState) -> impl IntoView {
             },
             TraceSeries {
                 label: "CPU Clock".into(),
-                unit: "GHz".into(),
+                unit: " GHz".into(),
                 color: "#6fa8dc".into(),
                 values: h.cpu_clock_ghz.iter().copied().collect(),
                 fixed_min: Some(0.0),
@@ -818,7 +818,7 @@ pub fn SensorsView(state: AppState) -> impl IntoView {
         if !h.gpu_power_w.is_empty() {
             traces.push(TraceSeries {
                 label: "GPU Power".into(),
-                unit: "W".into(),
+                unit: " W".into(),
                 color: "#a855f7".into(),
                 values: h.gpu_power_w.iter().copied().collect(),
                 fixed_min: Some(0.0),

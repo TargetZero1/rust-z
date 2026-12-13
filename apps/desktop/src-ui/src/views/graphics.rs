@@ -126,6 +126,12 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                 }
 
                 let idx = state.selected_gpu_idx.get().min(snap.gpus.len() - 1);
+                let live_gpu_idx = snap
+                    .gpus
+                    .iter()
+                    .position(|g| !g.is_integrated)
+                    .unwrap_or(0);
+                let is_live_gpu = idx == live_gpu_idx;
                 let gpu = snap.gpus[idx].clone();
 
                 let rop_mismatch = match (gpu.rops, gpu.expected_rops) {
@@ -262,7 +268,7 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                             <div class="hud-dial-and-numbers">
                                 {move || {
                                     let live = state.live_sample.get();
-                                    let live_temp = if idx == 0 {
+                                    let live_temp = if is_live_gpu {
                                         live.as_ref().and_then(|l| l.gpu_temp_c).or(fb_temp)
                                     } else {
                                         fb_temp
@@ -284,7 +290,7 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                                         <span class="hud-stat-val mono steel-text">
                                             {move || {
                                                 let live = state.live_sample.get();
-                                                let clk = if idx == 0 {
+                                                let clk = if is_live_gpu {
                                                     live.as_ref().and_then(|l| l.gpu_clock_mhz).or(fb_clk)
                                                 } else {
                                                     fb_clk
@@ -303,7 +309,7 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                                         <span class="hud-stat-val mono">
                                             {move || {
                                                 let live = state.live_sample.get();
-                                                let pow = if idx == 0 {
+                                                let pow = if is_live_gpu {
                                                     live.as_ref().and_then(|l| l.gpu_power_w).or(fb_pow)
                                                 } else {
                                                     fb_pow
@@ -321,7 +327,7 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                                         <span class="hud-stat-val mono">
                                             {move || {
                                                 let live = state.live_sample.get();
-                                                let vram = if idx == 0 {
+                                                let vram = if is_live_gpu {
                                                     live.as_ref().and_then(|l| l.gpu_vram_used_mb).or(fb_vram)
                                                 } else {
                                                     fb_vram
@@ -387,6 +393,13 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                                         </button>
                                     </div>
                                     <button
+                                        class="btn btn-sm"
+                                        title="Re-probe live PCIe link speed and PerfCap status under load"
+                                        on:click=move |_| state.refresh_all()
+                                    >
+                                        "↻ Re-probe PCIe"
+                                    </button>
+                                    <button
                                         class="btn btn-sm btn-danger"
                                         on:click=move |_| burn_active.set(false)
                                     >
@@ -411,7 +424,7 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                             <span class="metric-big mono accent-text">
                                 {move || {
                                     let live = state.live_sample.get();
-                                    let l = if idx == 0 {
+                                    let l = if is_live_gpu {
                                         live.as_ref().and_then(|s| s.gpu_load_pct).or(fb_load)
                                     } else {
                                         fb_load
@@ -427,7 +440,7 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                             <span class="metric-big mono steel-text">
                                 {move || {
                                     let live = state.live_sample.get();
-                                    let pct = if idx == 0 {
+                                    let pct = if is_live_gpu {
                                         live.as_ref().and_then(|s| s.gpu_fan_pct).or(fb_fan_pct)
                                     } else {
                                         fb_fan_pct
@@ -455,7 +468,7 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                             <span class="metric-big mono">
                                 {move || {
                                     let live = state.live_sample.get();
-                                    let hs = if idx == 0 {
+                                    let hs = if is_live_gpu {
                                         live.as_ref().and_then(|s| s.gpu_hotspot_c).or(fb_hotspot)
                                     } else {
                                         fb_hotspot

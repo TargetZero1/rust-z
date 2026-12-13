@@ -48,7 +48,7 @@ pub fn App() -> impl IntoView {
         }
     });
 
-    // Global keyboard shortcuts: 1-8 switch views, R refresh, T toggle theme
+    // Global keyboard shortcuts: 1-9 switch views, R refresh, T toggle theme
     let key_handle =
         window_event_listener(leptos::ev::keydown, move |ev: web_sys::KeyboardEvent| {
             if ev.ctrl_key() || ev.alt_key() || ev.meta_key() {
@@ -75,6 +75,16 @@ pub fn App() -> impl IntoView {
             }
         });
     on_cleanup(move || key_handle.remove());
+
+    // Keep Mini HUD button synced when user closes Mini HUD directly or toggles via tray
+    let focus_handle = window_event_listener(leptos::ev::focus, move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(hud_open) = tauri_api::is_mini_hud_open().await {
+                state.mini_hud_open.set(hud_open);
+            }
+        });
+    });
+    on_cleanup(move || focus_handle.remove());
 
     let on_elevate = move |_| {
         wasm_bindgen_futures::spawn_local(async move {

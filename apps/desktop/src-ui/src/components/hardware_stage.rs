@@ -34,7 +34,9 @@ out vec2 v_uv;
 void main() {
     vec4 wp = u_model * vec4(a_pos, 1.0);
     v_world_pos = wp.xyz;
-    v_normal = normalize(mat3(u_model) * a_norm);
+    mat3 norm_mat = transpose(inverse(mat3(u_model)));
+    vec3 wn = norm_mat * a_norm;
+    v_normal = length(wn) > 1e-6 ? normalize(wn) : vec3(0.0, 1.0, 0.0);
     v_uv = a_uv;
     gl_Position = u_mvp * vec4(a_pos, 1.0);
 }
@@ -110,9 +112,14 @@ vec3 perturb_normal(vec3 N, vec3 V, vec2 uv, vec3 map_n) {
     vec3 dp1perp = cross(N, dp1);
     vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
     vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
-    float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+    float max_len2 = max(dot(T, T), dot(B, B));
+    if (max_len2 < 1e-10) {
+        return N;
+    }
+    float invmax = inversesqrt(max_len2);
     mat3 TBN = mat3(T * invmax, B * invmax, N);
-    return normalize(TBN * map_n);
+    vec3 perturbed = TBN * map_n;
+    return length(perturbed) > 1e-6 ? normalize(perturbed) : N;
 }
 
 // High-contrast dark studio softbox IBL (keeps obsidian blacks deep & metallic bevels razor-crisp)
@@ -149,14 +156,16 @@ vec3 pbr_neutral_tonemap(vec3 color) {
 }
 
 void main() {
-    vec3 N = normalize(v_normal);
+    vec3 N = length(v_normal) > 1e-6 ? normalize(v_normal) : vec3(0.0, 1.0, 0.0);
     if (!gl_FrontFacing) N = -N;
     vec3 V = normalize(u_cam_pos - v_world_pos);
 
     if (u_has_norm == 1) {
         vec3 n_sample = texture(u_norm_tex, v_uv).rgb * 2.0 - 1.0;
         n_sample.xy *= u_normal_scale;
-        N = perturb_normal(N, V, v_uv, normalize(n_sample));
+        if (length(n_sample) > 1e-5) {
+            N = perturb_normal(N, V, v_uv, normalize(n_sample));
+        }
     }
 
     vec3 albedo = u_base_color.rgb;
@@ -211,17 +220,92 @@ void main() {
 }
 "#;
 
+fn quat_norm(q: [f32; 4]) -> [f32; 4] {
+    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if len > 1e-6 {
+        [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+fn quat_axis_angle(axis: [f32; 3], angle: f32) -> [f32; 4] {
+    let (s, c) = (angle * 0.5).sin_cos();
+    [axis[0] * s, axis[1] * s, axis[2] * s, c]
+}
+
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn quat_nlerp(a: [f32; 4], mut b: [f32; 4], t: f32) -> [f32; 4] {
+    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    if dot < 0.0 {
+        b = [-b[0], -b[1], -b[2], -b[3]];
+    }
+    quat_norm([
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+        a[3] + (b[3] - a[3]) * t,
+    ])
+}
+
+fn quat_to_mat4(q: [f32; 4]) -> [f32; 16] {
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    let x2 = x + x;
+    let y2 = y + y;
+    let z2 = z + z;
+    let xx = x * x2;
+    let xy = x * y2;
+    let xz = x * z2;
+    let yy = y * y2;
+    let yz = y * z2;
+    let zz = z * z2;
+    let wx = w * x2;
+    let wy = w * y2;
+    let wz = w * z2;
+    [
+        1.0 - (yy + zz),
+        xy + wz,
+        xz - wy,
+        0.0,
+        xy - wz,
+        1.0 - (xx + zz),
+        yz + wx,
+        0.0,
+        xz + wy,
+        yz - wx,
+        1.0 - (xx + yy),
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    ]
+}
+
+fn quat_from_studio_orbit(yaw: f32, pitch: f32) -> [f32; 4] {
+    let qx = quat_axis_angle([1.0, 0.0, 0.0], pitch);
+    let qy = quat_axis_angle([0.0, 1.0, 0.0], -yaw);
+    quat_norm(quat_mul(qx, qy))
+}
+
 #[derive(Clone, Copy)]
 struct OrbitState {
-    yaw: f32,
-    pitch: f32,
+    rot: [f32; 4],
+    target_rot: [f32; 4],
+    default_rot: [f32; 4],
     dist: f32,
-    target_yaw: f32,
-    target_pitch: f32,
     target_dist: f32,
-    default_yaw: f32,
-    default_pitch: f32,
     default_dist: f32,
+    vel_x: f32,
+    vel_y: f32,
     dragging: bool,
     last_x: f64,
     last_y: f64,
@@ -230,21 +314,37 @@ struct OrbitState {
 
 impl OrbitState {
     fn new(yaw: f32, pitch: f32, dist: f32) -> Self {
+        let default_rot = quat_from_studio_orbit(yaw, pitch);
         Self {
-            yaw,
-            pitch,
+            rot: default_rot,
+            target_rot: default_rot,
+            default_rot,
             dist,
-            target_yaw: yaw,
-            target_pitch: pitch,
             target_dist: dist,
-            default_yaw: yaw,
-            default_pitch: pitch,
             default_dist: dist,
+            vel_x: 0.0,
+            vel_y: 0.0,
             dragging: false,
             last_x: 0.0,
             last_y: 0.0,
             user_interacted: false,
         }
+    }
+
+    fn apply_screen_drag(&mut self, dx: f32, dy: f32) {
+        let sens = 0.0085f32;
+        let qy = quat_axis_angle([0.0, 1.0, 0.0], dx * sens);
+        let qx = quat_axis_angle([1.0, 0.0, 0.0], dy * sens);
+        let delta = quat_mul(qx, qy);
+        self.target_rot = quat_norm(quat_mul(delta, self.target_rot));
+    }
+
+    fn reset(&mut self) {
+        self.target_rot = self.default_rot;
+        self.target_dist = self.default_dist;
+        self.vel_x = 0.0;
+        self.vel_y = 0.0;
+        self.user_interacted = false;
     }
 }
 
@@ -266,6 +366,7 @@ struct GpuScene {
     nodes: Vec<GpuNode>,
     materials: Vec<GlbMaterial>,
     textures: Vec<Option<WebGlTexture>>,
+    center: [f32; 3],
 }
 
 fn compile_shader(gl: &Gl, kind: u32, src: &str) -> Result<WebGlShader, String> {
@@ -285,11 +386,19 @@ fn compile_shader(gl: &Gl, kind: u32, src: &str) -> Result<WebGlShader, String> 
 
 fn link_program(gl: &Gl) -> Result<WebGlProgram, String> {
     let vs = compile_shader(gl, Gl::VERTEX_SHADER, VERT_SRC)?;
-    let fs = compile_shader(gl, Gl::FRAGMENT_SHADER, FRAG_SRC)?;
+    let fs = match compile_shader(gl, Gl::FRAGMENT_SHADER, FRAG_SRC) {
+        Ok(s) => s,
+        Err(e) => {
+            gl.delete_shader(Some(&vs));
+            return Err(e);
+        }
+    };
     let prog = gl.create_program().ok_or("create_program failed")?;
     gl.attach_shader(&prog, &vs);
     gl.attach_shader(&prog, &fs);
     gl.link_program(&prog);
+    gl.delete_shader(Some(&vs));
+    gl.delete_shader(Some(&fs));
     if gl
         .get_program_parameter(&prog, Gl::LINK_STATUS)
         .as_bool()
@@ -297,7 +406,9 @@ fn link_program(gl: &Gl) -> Result<WebGlProgram, String> {
     {
         Ok(prog)
     } else {
-        Err(gl.get_program_info_log(&prog).unwrap_or_default())
+        let log = gl.get_program_info_log(&prog).unwrap_or_default();
+        gl.delete_program(Some(&prog));
+        Err(log)
     }
 }
 
@@ -456,6 +567,7 @@ pub fn InteractiveHardware3D(
     let (dy, dp, dd) = model.default_camera();
     let orbit = Rc::new(RefCell::new(OrbitState::new(dy, dp, dd)));
     let is_dragging = RwSignal::new(false);
+    let has_interacted = RwSignal::new(false);
 
     let orbit_loop = orbit.clone();
     Effect::new(move |_| {
@@ -473,12 +585,43 @@ pub fn InteractiveHardware3D(
         };
 
         let alive = Arc::new(AtomicBool::new(true));
+        let raf_id: Rc<RefCell<Option<i32>>> = Rc::new(RefCell::new(None));
+        let scene_slot: Rc<RefCell<Option<GpuScene>>> = Rc::new(RefCell::new(None));
+        let slot: RafSlot = Rc::new(RefCell::new(None));
+
+        let cleanup_box = StoredValue::new_local((
+            raf_id.clone(),
+            scene_slot.clone(),
+            slot.clone(),
+            gl.clone(),
+            program.clone(),
+        ));
         let alive_cleanup = alive.clone();
         on_cleanup(move || {
             alive_cleanup.store(false, Ordering::Relaxed);
+            let _ = cleanup_box.try_with_value(|(raf_c, scene_c, slot_c, gl_c, prog_c)| {
+                if let Some(id) = raf_c.borrow_mut().take()
+                    && let Some(win) = web_sys::window()
+                {
+                    let _ = win.cancel_animation_frame(id);
+                }
+                if let Some(sc) = scene_c.borrow_mut().take() {
+                    for n in sc.nodes {
+                        for p in n.prims {
+                            gl_c.delete_vertex_array(Some(&p.vao));
+                            gl_c.delete_buffer(Some(&p.vbo));
+                            gl_c.delete_buffer(Some(&p.ebo));
+                        }
+                    }
+                    for t in sc.textures.into_iter().flatten() {
+                        gl_c.delete_texture(Some(&t));
+                    }
+                }
+                gl_c.delete_program(Some(prog_c));
+                *slot_c.borrow_mut() = None;
+            });
         });
 
-        let scene_slot: Rc<RefCell<Option<GpuScene>>> = Rc::new(RefCell::new(None));
         let scene_load_slot = scene_slot.clone();
         let gl_loader = gl.clone();
         let alive_loader = alive.clone();
@@ -496,6 +639,9 @@ pub fn InteractiveHardware3D(
                 if let Ok(html_img) = decode_image_bytes(&img_data.bytes, &img_data.mime_type).await
                 {
                     if !alive_loader.load(Ordering::Relaxed) {
+                        for t in textures.into_iter().flatten() {
+                            gl_loader.delete_texture(Some(&t));
+                        }
                         return;
                     }
                     textures.push(upload_texture(&gl_loader, &html_img));
@@ -519,10 +665,25 @@ pub fn InteractiveHardware3D(
                 });
             }
 
+            if !alive_loader.load(Ordering::Relaxed) {
+                for n in nodes {
+                    for p in n.prims {
+                        gl_loader.delete_vertex_array(Some(&p.vao));
+                        gl_loader.delete_buffer(Some(&p.vbo));
+                        gl_loader.delete_buffer(Some(&p.ebo));
+                    }
+                }
+                for t in textures.into_iter().flatten() {
+                    gl_loader.delete_texture(Some(&t));
+                }
+                return;
+            }
+
             *scene_load_slot.borrow_mut() = Some(GpuScene {
                 nodes,
-                materials: parsed.materials,
+                materials: parsed.materials.clone(),
                 textures,
+                center: parsed.center,
             });
         });
 
@@ -544,30 +705,17 @@ pub fn InteractiveHardware3D(
         let u_orm_tex = gl.get_uniform_location(&program, "u_orm_tex");
         let u_emissive_tex = gl.get_uniform_location(&program, "u_emissive_tex");
 
-        let slot: RafSlot = Rc::new(RefCell::new(None));
         let slot_clone = slot.clone();
+        let raf_clone = raf_id.clone();
         let fan_angle = Rc::new(RefCell::new(0.0f32));
         let last_ts = Rc::new(RefCell::new(0.0f64));
+        let last_projected = Rc::new(RefCell::new([(0.0f32, 0.0f32); 4]));
         let anchors_3d = model.callout_anchors();
         let orbit_ref = orbit_loop.clone();
 
         let alive_frame = alive.clone();
         *slot.borrow_mut() = Some(Closure::new(move |ts: f64| {
             if !alive_frame.load(Ordering::Relaxed) {
-                if let Some(sc) = scene_slot.borrow_mut().take() {
-                    for n in sc.nodes {
-                        for p in n.prims {
-                            gl.delete_vertex_array(Some(&p.vao));
-                            gl.delete_buffer(Some(&p.vbo));
-                            gl.delete_buffer(Some(&p.ebo));
-                        }
-                    }
-                    for t in sc.textures.into_iter().flatten() {
-                        gl.delete_texture(Some(&t));
-                    }
-                }
-                gl.delete_program(Some(&program));
-                *slot_clone.borrow_mut() = None;
                 return;
             }
 
@@ -585,16 +733,32 @@ pub fn InteractiveHardware3D(
             *fan_angle.borrow_mut() += dt * fan_speed;
             let fa = *fan_angle.borrow();
 
-            let (yaw, pitch, dist) = {
+            let (rot, dist) = {
                 let mut o = orbit_ref.borrow_mut();
                 if !o.dragging && !o.user_interacted {
-                    o.target_yaw = o.default_yaw + ((ts * 0.00045) as f32).sin() * 0.16;
+                    let sway = ((ts * 0.00045) as f32).sin() * 0.16;
+                    o.target_rot = quat_norm(quat_mul(
+                        o.default_rot,
+                        quat_axis_angle([0.0, 1.0, 0.0], -sway),
+                    ));
+                } else if !o.dragging {
+                    // Smooth trackball inertia after release
+                    if o.vel_x.abs() > 0.02 || o.vel_y.abs() > 0.02 {
+                        let step_dx = o.vel_x * dt * 60.0;
+                        let step_dy = o.vel_y * dt * 60.0;
+                        o.apply_screen_drag(step_dx, step_dy);
+                        let decay = (-dt * 7.5).exp();
+                        o.vel_x *= decay;
+                        o.vel_y *= decay;
+                    } else {
+                        o.vel_x = 0.0;
+                        o.vel_y = 0.0;
+                    }
                 }
-                let lerp = (dt * 9.5).min(1.0);
-                o.yaw += (o.target_yaw - o.yaw) * lerp;
-                o.pitch += (o.target_pitch - o.pitch) * lerp;
+                let lerp = (dt * 12.0).min(1.0);
+                o.rot = quat_nlerp(o.rot, o.target_rot, lerp);
                 o.dist += (o.target_dist - o.dist) * lerp;
-                (o.yaw, o.pitch, o.dist)
+                (o.rot, o.dist)
             };
 
             let dpr = web_sys::window()
@@ -628,26 +792,37 @@ pub fn InteractiveHardware3D(
             gl.depth_func(Gl::LEQUAL);
 
             let aspect = (cw / ch.max(1.0)) as f32;
-            let proj = mat4_perspective(36.0f32.to_radians(), aspect, 0.1, 40.0);
-            let cam_pos = [
-                dist * pitch.cos() * yaw.sin(),
-                dist * pitch.sin(),
-                dist * pitch.cos() * yaw.cos(),
-            ];
+            let proj = mat4_perspective(36.0f32.to_radians(), aspect, 0.15, 30.0);
+            let cam_pos = [0.0, 0.0, dist];
             let view = mat4_look_at(cam_pos, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
             let vp = mat4_mul(proj, view);
 
-            let bob_y = ((ts * 0.0014) as f32).sin() * 0.02;
-            let root_model = mat4_translate([0.0, bob_y, 0.0]);
+            let center = scene_slot
+                .borrow()
+                .as_ref()
+                .map(|sc| sc.center)
+                .unwrap_or([0.0, 0.0, 0.0]);
+            let bob_y = ((ts * 0.0014) as f32).sin() * 0.018;
+            let rot_mat = quat_to_mat4(rot);
+            let center_shift = mat4_translate([-center[0], -center[1], -center[2]]);
+            let root_model = mat4_mul(mat4_translate([0.0, bob_y, 0.0]), mat4_mul(rot_mat, center_shift));
             let root_mvp = mat4_mul(vp, root_model);
 
             if let (Some(sig), Some(pts)) = (projected_anchors, anchors_3d) {
-                sig.set([
+                let next_pts = [
                     project_to_svg(root_mvp, pts[0]),
                     project_to_svg(root_mvp, pts[1]),
                     project_to_svg(root_mvp, pts[2]),
                     project_to_svg(root_mvp, pts[3]),
-                ]);
+                ];
+                let mut prev_pts = last_projected.borrow_mut();
+                let moved = next_pts.iter().zip(prev_pts.iter()).any(|(a, b)| {
+                    (a.0 - b.0).abs() > 0.35 || (a.1 - b.1).abs() > 0.35
+                });
+                if moved {
+                    *prev_pts = next_pts;
+                    sig.set(next_pts);
+                }
             }
 
             if let Some(sc) = scene_slot.borrow().as_ref() {
@@ -756,15 +931,17 @@ pub fn InteractiveHardware3D(
 
             if let Some(win) = web_sys::window()
                 && let Some(cb) = slot_clone.borrow().as_ref()
+                && let Ok(id) = win.request_animation_frame(cb.as_ref().unchecked_ref())
             {
-                let _ = win.request_animation_frame(cb.as_ref().unchecked_ref());
+                *raf_clone.borrow_mut() = Some(id);
             }
         }));
 
         if let Some(win) = web_sys::window()
             && let Some(cb) = slot.borrow().as_ref()
+            && let Ok(id) = win.request_animation_frame(cb.as_ref().unchecked_ref())
         {
-            let _ = win.request_animation_frame(cb.as_ref().unchecked_ref());
+            *raf_id.borrow_mut() = Some(id);
         }
     });
 
@@ -773,15 +950,19 @@ pub fn InteractiveHardware3D(
         if ev.button() != 0 {
             return;
         }
+        ev.prevent_default();
         if let Some(canvas) = canvas_ref.get() {
             let _ = canvas.set_pointer_capture(ev.pointer_id());
         }
         let mut o = orbit_down.borrow_mut();
         o.dragging = true;
         o.user_interacted = true;
+        o.vel_x = 0.0;
+        o.vel_y = 0.0;
         o.last_x = ev.client_x() as f64;
         o.last_y = ev.client_y() as f64;
         is_dragging.set(true);
+        has_interacted.set(true);
     };
 
     let orbit_move = orbit.clone();
@@ -790,12 +971,13 @@ pub fn InteractiveHardware3D(
         if !o.dragging {
             return;
         }
-        let dx = ev.client_x() as f64 - o.last_x;
-        let dy = ev.client_y() as f64 - o.last_y;
+        let dx = (ev.client_x() as f64 - o.last_x) as f32;
+        let dy = (ev.client_y() as f64 - o.last_y) as f32;
         o.last_x = ev.client_x() as f64;
         o.last_y = ev.client_y() as f64;
-        o.target_yaw -= (dx as f32) * 0.0085;
-        o.target_pitch = (o.target_pitch + (dy as f32) * 0.0075).clamp(-1.25, 1.35);
+        o.apply_screen_drag(dx, dy);
+        o.vel_x = o.vel_x * 0.45 + dx.clamp(-32.0, 32.0) * 0.55;
+        o.vel_y = o.vel_y * 0.45 + dy.clamp(-32.0, 32.0) * 0.55;
     };
 
     let orbit_up = orbit.clone();
@@ -807,6 +989,12 @@ pub fn InteractiveHardware3D(
         is_dragging.set(false);
     };
 
+    let orbit_lost = orbit.clone();
+    let on_lost_capture = move |_ev: web_sys::PointerEvent| {
+        orbit_lost.borrow_mut().dragging = false;
+        is_dragging.set(false);
+    };
+
     let orbit_wheel = orbit.clone();
     let on_wheel = move |ev: web_sys::WheelEvent| {
         ev.prevent_default();
@@ -815,16 +1003,21 @@ pub fn InteractiveHardware3D(
         o.user_interacted = true;
         let factor = if delta > 0.0 { 1.09 } else { 0.91 };
         o.target_dist =
-            (o.target_dist * factor).clamp(o.default_dist * 0.48, o.default_dist * 1.95);
+            (o.target_dist * factor).clamp(o.default_dist * 0.42, o.default_dist * 2.15);
+        has_interacted.set(true);
     };
 
     let orbit_dbl = orbit.clone();
     let on_dblclick = move |_| {
-        let mut o = orbit_dbl.borrow_mut();
-        o.target_yaw = o.default_yaw;
-        o.target_pitch = o.default_pitch;
-        o.target_dist = o.default_dist;
-        o.user_interacted = false;
+        orbit_dbl.borrow_mut().reset();
+        has_interacted.set(false);
+    };
+
+    let orbit_reset_btn = orbit.clone();
+    let on_reset_click = move |ev: web_sys::MouseEvent| {
+        ev.stop_propagation();
+        orbit_reset_btn.borrow_mut().reset();
+        has_interacted.set(false);
     };
 
     view! {
@@ -835,9 +1028,18 @@ pub fn InteractiveHardware3D(
             on:pointermove=on_pointer_move
             on:pointerup=on_pointer_up.clone()
             on:pointercancel=on_pointer_up
+            on:lostpointercapture=on_lost_capture
             on:wheel=on_wheel
             on:dblclick=on_dblclick
         ></canvas>
+        <button
+            class="stage3d-reset-btn mono"
+            style:display=move || if has_interacted.get() { "inline-flex" } else { "none" }
+            title="Reset 3D camera (or double-click canvas)"
+            on:click=on_reset_click
+        >
+            "↺ Reset View"
+        </button>
     }
 }
 
@@ -881,20 +1083,25 @@ pub fn RigOverviewStage(
                 projected_anchors=projected
             />
 
-            <svg viewBox="0 0 1000 562" class="rig-overlay-svg" aria-hidden="true">
+            <svg
+                viewBox="0 0 1000 562"
+                preserveAspectRatio="none"
+                class="rig-overlay-svg"
+                aria-hidden="true"
+            >
                 {move || {
                     let [(gx, gy), (cx, cy), (rx, ry), (nx, ny)] = projected.get();
                     view! {
-                        <polyline points=format!("{gx:.1},{gy:.1} 230,126 175,126") class=move || line_cls(NavTab::Graphics)/>
+                        <polyline points=format!("{gx:.1},{gy:.1} 230,132 185,132") class=move || line_cls(NavTab::Graphics)/>
                         <circle cx=format!("{gx:.1}") cy=format!("{gy:.1}") r="4.5" class=move || dot_cls(NavTab::Graphics)/>
 
-                        <polyline points=format!("{cx:.1},{cy:.1} 650,76 705,76") class=move || line_cls(NavTab::CpuBoard)/>
+                        <polyline points=format!("{cx:.1},{cy:.1} 675,86 725,86") class=move || line_cls(NavTab::CpuBoard)/>
                         <circle cx=format!("{cx:.1}") cy=format!("{cy:.1}") r="4.5" class=move || dot_cls(NavTab::CpuBoard)/>
 
-                        <polyline points=format!("{rx:.1},{ry:.1} 730,210 770,210") class=move || line_cls(NavTab::Memory)/>
+                        <polyline points=format!("{rx:.1},{ry:.1} 720,210 765,210") class=move || line_cls(NavTab::Memory)/>
                         <circle cx=format!("{rx:.1}") cy=format!("{ry:.1}") r="4.5" class=move || dot_cls(NavTab::Memory)/>
 
-                        <polyline points=format!("{nx:.1},{ny:.1} 725,442 765,442") class=move || line_cls(NavTab::Storage)/>
+                        <polyline points=format!("{nx:.1},{ny:.1} 725,446 770,446") class=move || line_cls(NavTab::Storage)/>
                         <circle cx=format!("{nx:.1}") cy=format!("{ny:.1}") r="4.5" class=move || dot_cls(NavTab::Storage)/>
                     }
                 }}
