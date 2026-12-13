@@ -53,8 +53,13 @@ uniform vec4 u_base_color;
 uniform float u_metallic;
 uniform float u_roughness;
 uniform vec3 u_emissive;
+uniform float u_normal_scale;
 uniform int u_has_tex;
+uniform int u_has_norm;
+uniform int u_has_orm;
 uniform sampler2D u_tex;
+uniform sampler2D u_norm_tex;
+uniform sampler2D u_orm_tex;
 
 out vec4 frag_color;
 
@@ -92,10 +97,69 @@ vec3 eval_light(vec3 L, vec3 radiance, vec3 N, vec3 V, vec3 albedo, float metall
     return (kD * albedo / PI + spec) * radiance * ndl;
 }
 
+// Screen-space cotangent frame for OpenGL Y+ normal maps without tangent vertex attributes
+vec3 perturb_normal(vec3 N, vec3 V, vec2 uv, vec3 map_n) {
+    vec3 dp1 = dFdx(v_world_pos);
+    vec3 dp2 = dFdy(v_world_pos);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+
+    vec3 dp2perp = cross(dp2, N);
+    vec3 dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+    mat3 TBN = mat3(T * invmax, B * invmax, N);
+    return normalize(TBN * map_n);
+}
+
+// Multi-softbox dark photo studio IBL approximation (KeyShot / Apple Pro metallic reflections)
+vec3 eval_studio_ibl(vec3 R, float roughness) {
+    float sharp = mix(14.0, 1.8, roughness);
+    // Overhead architectural softbox strip
+    float top_box = pow(clamp(dot(R, normalize(vec3(-0.25, 0.92, 0.30))), 0.0, 1.0), sharp);
+    // Cool titanium key strip (front-left)
+    float left_strip = pow(clamp(dot(R, normalize(vec3(-0.82, 0.36, 0.45))), 0.0, 1.0), sharp * 0.85);
+    // Warm copper studio rim light (back-right)
+    float copper_rim = pow(clamp(dot(R, normalize(vec3(0.84, 0.28, -0.46))), 0.0, 1.0), sharp * 0.75);
+    // Lower fill reflector (illuminates gold underside LGA pins & bottom bevels)
+    float floor_fill = pow(clamp(dot(R, normalize(vec3(0.30, -0.82, 0.48))), 0.0, 1.0), sharp * 0.5);
+
+    vec3 base_env = mix(vec3(0.065, 0.072, 0.095), vec3(0.24, 0.27, 0.33), smoothstep(-0.35, 0.85, R.y));
+    vec3 studio = base_env
+        + vec3(1.15, 1.20, 1.32) * top_box * mix(1.25, 0.42, roughness)
+        + vec3(0.68, 0.78, 0.96) * left_strip * mix(0.90, 0.35, roughness)
+        + vec3(1.18, 0.54, 0.26) * copper_rim * mix(0.95, 0.38, roughness)
+        + vec3(0.42, 0.46, 0.55) * floor_fill * 0.55;
+    return studio;
+}
+
+// Official Khronos PBR Neutral tone mapper (matches Blender Khronos PBR Neutral view transform)
+vec3 pbr_neutral_tonemap(vec3 color) {
+    const float start_comp = 0.8 - 0.04;
+    const float desat = 0.15;
+    float x = min(color.r, min(color.g, color.b));
+    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+    color -= offset;
+    float peak = max(color.r, max(color.g, color.b));
+    if (peak < start_comp) return color;
+    float d = 1.0 - start_comp;
+    float new_peak = 1.0 - d * d / (peak + d - start_comp);
+    color *= new_peak / peak;
+    float g = 1.0 - 1.0 / (desat * (peak - new_peak) + 1.0);
+    return mix(color, vec3(new_peak), g);
+}
+
 void main() {
     vec3 N = normalize(v_normal);
     if (!gl_FrontFacing) N = -N;
     vec3 V = normalize(u_cam_pos - v_world_pos);
+
+    if (u_has_norm == 1) {
+        vec3 n_sample = texture(u_norm_tex, v_uv).rgb * 2.0 - 1.0;
+        n_sample.xy *= u_normal_scale;
+        N = perturb_normal(N, V, v_uv, normalize(n_sample));
+    }
 
     vec3 albedo = u_base_color.rgb;
     if (u_has_tex == 1) {
@@ -103,38 +167,43 @@ void main() {
         albedo *= pow(tex_srgb, vec3(2.2));
     }
 
-    float metallic = clamp(u_metallic, 0.0, 1.0);
-    float roughness = clamp(u_roughness, 0.08, 0.95);
+    float ao = 1.0;
+    float roughness = u_roughness;
+    float metallic = u_metallic;
+    if (u_has_orm == 1) {
+        vec3 orm = texture(u_orm_tex, v_uv).rgb;
+        ao = mix(0.35, 1.0, orm.r);
+        roughness = clamp(roughness * orm.g, 0.08, 0.96);
+        metallic = clamp(metallic * orm.b, 0.0, 1.0);
+    } else {
+        roughness = clamp(roughness, 0.08, 0.96);
+        metallic = clamp(metallic, 0.0, 1.0);
+    }
+
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
 
-    // 3-point dark studio lighting (Overhead softbox + Copper rim + Cool steel fill)
+    // 4-point dark studio lighting
     vec3 Lo = vec3(0.0);
-    Lo += eval_light(normalize(vec3(-2.8, 4.4, 3.6)), vec3(3.2, 3.3, 3.55), N, V, albedo, metallic, roughness, F0);
-    Lo += eval_light(normalize(vec3(3.8, 2.2, -2.6)), vec3(2.6, 1.25, 0.65), N, V, albedo, metallic, roughness, F0);
-    Lo += eval_light(normalize(vec3(2.4, -2.2, 3.2)), vec3(1.1, 1.35, 1.65), N, V, albedo, metallic, roughness, F0);
-    Lo += eval_light(normalize(vec3(-2.6, -2.8, -2.8)), vec3(1.2, 1.25, 1.35), N, V, albedo, metallic, roughness, F0);
+    Lo += eval_light(normalize(vec3(-2.4, 4.6, 3.6)), vec3(2.8, 2.9, 3.1), N, V, albedo, metallic, roughness, F0);
+    Lo += eval_light(normalize(vec3(4.0, 2.2, -2.6)), vec3(2.4, 1.18, 0.58), N, V, albedo, metallic, roughness, F0);
+    Lo += eval_light(normalize(vec3(2.8, -2.4, 3.4)), vec3(1.15, 1.38, 1.65), N, V, albedo, metallic, roughness, F0);
+    Lo += eval_light(normalize(vec3(-2.5, -3.2, -2.5)), vec3(1.10, 1.15, 1.25), N, V, albedo, metallic, roughness, F0);
 
-    // Analytical studio softbox environment reflection
     vec3 R = reflect(-V, N);
-    float sky = smoothstep(-0.35, 0.85, R.y);
-    vec3 env_col = mix(vec3(0.08, 0.085, 0.105), vec3(0.36, 0.39, 0.46), sky);
-    float rim_band = pow(clamp(1.0 - abs(R.y), 0.0, 1.0), 5.0);
-    env_col += vec3(0.32, 0.16, 0.09) * rim_band * 0.55;
-
     float ndv = max(dot(N, V), 0.0);
     vec3 F_env = fresnel_schlick(ndv, F0);
-    vec3 ambient = (1.0 - metallic) * albedo * mix(vec3(0.22), vec3(0.46), N.y * 0.5 + 0.5)
-                 + F_env * env_col * (1.25 - roughness * 0.72);
+    vec3 env_spec = eval_studio_ibl(R, roughness);
+    vec3 env_diff = mix(vec3(0.16, 0.17, 0.21), vec3(0.38, 0.41, 0.46), N.y * 0.5 + 0.5);
+    vec3 ambient = ((1.0 - metallic) * albedo * env_diff + F_env * env_spec * (1.18 - roughness * 0.65)) * ao;
 
     vec3 color = ambient + Lo;
 
-    // Breathing emissive copper accents
     if (length(u_emissive) > 0.01) {
-        color += u_emissive * (0.95 + u_pulse * 0.55);
+        color += u_emissive * (0.85 + u_pulse * 0.45);
     }
 
-    // ACES Filmic tone mapping + sRGB output
-    color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);
+    // Khronos PBR Neutral tone mapping + sRGB gamma
+    color = pbr_neutral_tonemap(color * 0.95);
     color = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
     frag_color = vec4(color, 1.0);
 }
@@ -241,8 +310,8 @@ fn upload_texture(gl: &Gl, img: &web_sys::HtmlImageElement) -> Option<WebGlTextu
         Gl::UNSIGNED_BYTE,
         img,
     );
-    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_S, Gl::CLAMP_TO_EDGE as i32);
-    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_T, Gl::CLAMP_TO_EDGE as i32);
+    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_S, Gl::REPEAT as i32);
+    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_T, Gl::REPEAT as i32);
     gl.tex_parameteri(
         Gl::TEXTURE_2D,
         Gl::TEXTURE_MIN_FILTER,
@@ -374,8 +443,6 @@ fn project_to_svg(mvp: [f32; 16], p: [f32; 3]) -> (f32, f32) {
     )
 }
 
-/// Interactive Blender-authored GLB 3D Hardware Viewport:
-/// Drag to freely orbit 360°, scroll wheel to zoom in/out, double-click to reset.
 #[component]
 pub fn InteractiveHardware3D(
     model: HardwareModel,
@@ -415,7 +482,6 @@ pub fn InteractiveHardware3D(
         let alive_loader = alive.clone();
         let url = model.glb_url();
 
-        // Async fetch & decode GLB + embedded WebP textures into WebGL2 GPU buffers
         wasm_bindgen_futures::spawn_local(async move {
             let Ok(parsed) = fetch_glb(url).await else {
                 return;
@@ -466,8 +532,13 @@ pub fn InteractiveHardware3D(
         let u_metallic = gl.get_uniform_location(&program, "u_metallic");
         let u_roughness = gl.get_uniform_location(&program, "u_roughness");
         let u_emissive = gl.get_uniform_location(&program, "u_emissive");
+        let u_normal_scale = gl.get_uniform_location(&program, "u_normal_scale");
         let u_has_tex = gl.get_uniform_location(&program, "u_has_tex");
+        let u_has_norm = gl.get_uniform_location(&program, "u_has_norm");
+        let u_has_orm = gl.get_uniform_location(&program, "u_has_orm");
         let u_tex = gl.get_uniform_location(&program, "u_tex");
+        let u_norm_tex = gl.get_uniform_location(&program, "u_norm_tex");
+        let u_orm_tex = gl.get_uniform_location(&program, "u_orm_tex");
 
         let slot: RafSlot = Rc::new(RefCell::new(None));
         let slot_clone = slot.clone();
@@ -581,6 +652,8 @@ pub fn InteractiveHardware3D(
                 gl.uniform3f(u_cam.as_ref(), cam_pos[0], cam_pos[1], cam_pos[2]);
                 gl.uniform1f(u_pulse.as_ref(), pulse);
                 gl.uniform1i(u_tex.as_ref(), 0);
+                gl.uniform1i(u_norm_tex.as_ref(), 1);
+                gl.uniform1i(u_orm_tex.as_ref(), 2);
 
                 for node in &sc.nodes {
                     let node_local = if node.is_fan {
@@ -594,8 +667,7 @@ pub fn InteractiveHardware3D(
                     gl.uniform_matrix4fv_with_f32_array(u_mvp.as_ref(), false, &mvp);
 
                     for p in &node.prims {
-                        let mat = p.material_idx.and_then(|i| sc.materials.get(i));
-                        if let Some(m) = mat {
+                        if let Some(m) = p.material_idx.and_then(|i| sc.materials.get(i)) {
                             gl.uniform4f(
                                 u_base_color.as_ref(),
                                 m.base_color[0],
@@ -611,22 +683,46 @@ pub fn InteractiveHardware3D(
                                 m.emissive[1],
                                 m.emissive[2],
                             );
+                            gl.uniform1f(u_normal_scale.as_ref(), m.normal_scale);
 
-                            if let Some(img_idx) = m.base_color_image_idx
-                                && let Some(Some(tex)) = sc.textures.get(img_idx)
+                            if let Some(i) = m.base_color_image_idx
+                                && let Some(Some(t)) = sc.textures.get(i)
                             {
                                 gl.active_texture(Gl::TEXTURE0);
-                                gl.bind_texture(Gl::TEXTURE_2D, Some(tex));
+                                gl.bind_texture(Gl::TEXTURE_2D, Some(t));
                                 gl.uniform1i(u_has_tex.as_ref(), 1);
                             } else {
                                 gl.uniform1i(u_has_tex.as_ref(), 0);
                             }
+
+                            if let Some(i) = m.normal_image_idx
+                                && let Some(Some(t)) = sc.textures.get(i)
+                            {
+                                gl.active_texture(Gl::TEXTURE1);
+                                gl.bind_texture(Gl::TEXTURE_2D, Some(t));
+                                gl.uniform1i(u_has_norm.as_ref(), 1);
+                            } else {
+                                gl.uniform1i(u_has_norm.as_ref(), 0);
+                            }
+
+                            if let Some(i) = m.orm_image_idx
+                                && let Some(Some(t)) = sc.textures.get(i)
+                            {
+                                gl.active_texture(Gl::TEXTURE2);
+                                gl.bind_texture(Gl::TEXTURE_2D, Some(t));
+                                gl.uniform1i(u_has_orm.as_ref(), 1);
+                            } else {
+                                gl.uniform1i(u_has_orm.as_ref(), 0);
+                            }
                         } else {
-                            gl.uniform4f(u_base_color.as_ref(), 0.3, 0.32, 0.36, 1.0);
-                            gl.uniform1f(u_metallic.as_ref(), 0.7);
-                            gl.uniform1f(u_roughness.as_ref(), 0.35);
+                            gl.uniform4f(u_base_color.as_ref(), 0.4, 0.42, 0.46, 1.0);
+                            gl.uniform1f(u_metallic.as_ref(), 0.8);
+                            gl.uniform1f(u_roughness.as_ref(), 0.3);
                             gl.uniform3f(u_emissive.as_ref(), 0.0, 0.0, 0.0);
+                            gl.uniform1f(u_normal_scale.as_ref(), 1.0);
                             gl.uniform1i(u_has_tex.as_ref(), 0);
+                            gl.uniform1i(u_has_norm.as_ref(), 0);
+                            gl.uniform1i(u_has_orm.as_ref(), 0);
                         }
 
                         gl.bind_vertex_array(Some(&p.vao));
@@ -702,7 +798,7 @@ pub fn InteractiveHardware3D(
         o.user_interacted = true;
         let factor = if delta > 0.0 { 1.09 } else { 0.91 };
         o.target_dist =
-            (o.target_dist * factor).clamp(o.default_dist * 0.50, o.default_dist * 1.95);
+            (o.target_dist * factor).clamp(o.default_dist * 0.48, o.default_dist * 1.95);
     };
 
     let orbit_dbl = orbit.clone();

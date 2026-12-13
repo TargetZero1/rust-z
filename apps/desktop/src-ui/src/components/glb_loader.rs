@@ -10,6 +10,9 @@ pub struct GlbMaterial {
     pub roughness: f32,
     pub emissive: [f32; 3],
     pub base_color_image_idx: Option<usize>,
+    pub normal_image_idx: Option<usize>,
+    pub normal_scale: f32,
+    pub orm_image_idx: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -160,15 +163,21 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, String> {
             em_base[1] * em_strength,
             em_base[2] * em_strength,
         ];
-        let base_color_image_idx = pbr["baseColorTexture"]["index"]
-            .as_u64()
-            .and_then(|ti| textures.get(ti as usize))
-            .and_then(|t| {
-                t["extensions"]["EXT_texture_webp"]["source"]
-                    .as_u64()
-                    .or_else(|| t["source"].as_u64())
-            })
-            .map(|i| i as usize);
+        let tex_source = |tex_obj: &Value| -> Option<usize> {
+            tex_obj["index"]
+                .as_u64()
+                .and_then(|ti| textures.get(ti as usize))
+                .and_then(|t| {
+                    t["extensions"]["EXT_texture_webp"]["source"]
+                        .as_u64()
+                        .or_else(|| t["source"].as_u64())
+                })
+                .map(|i| i as usize)
+        };
+        let base_color_image_idx = tex_source(&pbr["baseColorTexture"]);
+        let orm_image_idx = tex_source(&pbr["metallicRoughnessTexture"]);
+        let normal_image_idx = tex_source(&mat_j["normalTexture"]);
+        let normal_scale = mat_j["normalTexture"]["scale"].as_f64().unwrap_or(1.0) as f32;
 
         materials.push(GlbMaterial {
             base_color,
@@ -176,6 +185,9 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, String> {
             roughness,
             emissive,
             base_color_image_idx,
+            normal_image_idx,
+            normal_scale,
+            orm_image_idx,
         });
     }
 
