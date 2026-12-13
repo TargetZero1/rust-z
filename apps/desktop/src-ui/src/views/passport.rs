@@ -152,7 +152,7 @@ pub fn PassportView(state: AppState) -> impl IntoView {
     };
 
     view! {
-        <div class="page page-wide">
+        <div class="page">
             <div class="page-header">
                 <div>
                     <h1 class="page-title">"PC Passport"</h1>
@@ -175,7 +175,14 @@ pub fn PassportView(state: AppState) -> impl IntoView {
             </div>
 
             <div class="passport-grid">
-                <div class="passport-controls">
+                <div class="panel passport-controls">
+                    <div class="panel-head">
+                        <h2 class="panel-title">
+                            <span class="panel-index mono">"01"</span>
+                            "Configuration"
+                        </h2>
+                    </div>
+
                     <div class="field-group">
                         <label class="field-label">"Format"</label>
                         <div class="segmented">
@@ -220,12 +227,12 @@ pub fn PassportView(state: AppState) -> impl IntoView {
                     </div>
 
                     <div class="field-group">
-                        <label class="field-label">"Title (optional)"</label>
+                        <label class="field-label">"Custom Title"</label>
                         <input
                             type="text"
                             class="text-input"
                             style="min-width: 0; width: 100%;"
-                            placeholder="e.g. Legion Pro 5 — Verified Specs"
+                            placeholder="e.g. Legion Pro 5 — Verified"
                             prop:value=move || custom_title.get()
                             on:input=move |ev| custom_title.set(event_target_value(&ev))
                         />
@@ -241,7 +248,7 @@ pub fn PassportView(state: AppState) -> impl IntoView {
                             />
                             <div>
                                 <div>"Hide serials & hostname"</div>
-                                <div class="check-desc">"Redacts serial numbers before hashing."</div>
+                                <div class="check-desc">"Redacts serials before SHA-256 signing."</div>
                             </div>
                         </label>
                         <label class="check-row">
@@ -260,7 +267,7 @@ pub fn PassportView(state: AppState) -> impl IntoView {
                                             (true, true) => "CPU & Storage pinned",
                                             (true, false) => "CPU score pinned",
                                             (false, true) => "Storage score pinned",
-                                            (false, false) => "Run a benchmark to include scores",
+                                            (false, false) => "Run a benchmark to pin scores",
                                         }
                                     }}
                                 </div>
@@ -303,7 +310,14 @@ pub fn PassportView(state: AppState) -> impl IntoView {
                     </div>
                 </div>
 
-                <div class="passport-stage">
+                <div class="panel passport-stage">
+                    <div class="panel-head">
+                        <h2 class="panel-title">
+                            <span class="panel-index mono">"02"</span>
+                            "Live 1:1 Vector Preview"
+                        </h2>
+                    </div>
+
                     {move || preview_err.get().map(|err| view! {
                         <div class="notice notice-err">
                             <span>{err}</span>

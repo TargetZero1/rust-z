@@ -1,3 +1,4 @@
+use crate::components::hardware_visuals::{GpuCardSchematic, MachinedArcGauge};
 use crate::components::oscilloscope::{OscilloscopeCanvas, TraceSeries};
 use crate::state::AppState;
 use crate::tauri_api::format_mb_gb;
@@ -56,7 +57,7 @@ fn GpuRenderTestCanvas(running: RwSignal<bool>) -> impl IntoView {
                 canvas.set_height(h as u32);
             }
 
-            ctx.set_fill_style_str("#141417");
+            ctx.set_fill_style_str("#0a0b0e");
             ctx.fill_rect(0.0, 0.0, w, h);
 
             let t = ts * 0.002;
@@ -67,7 +68,7 @@ fn GpuRenderTestCanvas(running: RwSignal<bool>) -> impl IntoView {
                 let radius = 12.0 + r_f * 4.5 + (t * 2.0 + r_f * 0.4).sin() * 4.5;
                 let alpha = 0.16 + (ring as f64 / 36.0);
                 ctx.begin_path();
-                ctx.set_stroke_style_str(&format!("rgba(217, 119, 69, {alpha:.2})"));
+                ctx.set_stroke_style_str(&format!("rgba(232, 101, 44, {alpha:.2})"));
                 ctx.set_line_width(1.3);
                 let _ = ctx.arc(
                     cx + (t + r_f * 0.2).cos() * 18.0,
@@ -117,7 +118,6 @@ fn GpuRenderTestCanvas(running: RwSignal<bool>) -> impl IntoView {
 #[component]
 pub fn GraphicsView(state: AppState) -> impl IntoView {
     let render_test_active = RwSignal::new(false);
-    let show_graph = RwSignal::new(true);
 
     let gpu_traces = Signal::derive(move || {
         let h = state.history.get();
@@ -126,7 +126,7 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
             list.push(TraceSeries {
                 label: "Core Temp".into(),
                 unit: "°C".into(),
-                color: "#d97745".into(),
+                color: "#e8652c".into(),
                 values: h.gpu_temp.iter().copied().collect(),
                 fixed_min: Some(20.0),
                 fixed_max: Some(100.0),
@@ -136,7 +136,7 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
             list.push(TraceSeries {
                 label: "Clock".into(),
                 unit: "MHz".into(),
-                color: "#8a94a6".into(),
+                color: "#7aa2c4".into(),
                 values: h.gpu_clock_mhz.iter().copied().collect(),
                 fixed_min: Some(0.0),
                 fixed_max: None,
@@ -146,7 +146,7 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
             list.push(TraceSeries {
                 label: "Power".into(),
                 unit: "W".into(),
-                color: "#5f9e86".into(),
+                color: "#3ec47c".into(),
                 values: h.gpu_power_w.iter().copied().collect(),
                 fixed_min: Some(0.0),
                 fixed_max: None,
@@ -173,10 +173,10 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
 
             {move || {
                 let Some(snap) = state.snapshot.get() else {
-                    return view! { <div class="empty-state">"Detecting graphics adapters…"</div> }.into_any();
+                    return view! { <div class="panel empty-state">"Detecting graphics adapters…"</div> }.into_any();
                 };
                 if snap.gpus.is_empty() {
-                    return view! { <div class="empty-state">"No graphics adapters detected."</div> }.into_any();
+                    return view! { <div class="panel empty-state">"No graphics adapters detected."</div> }.into_any();
                 }
 
                 let idx = state.selected_gpu_idx.get().min(snap.gpus.len() - 1);
@@ -190,6 +190,13 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                 let live_fan = if idx == 0 { live.as_ref().and_then(|l| l.gpu_fan_pct).or(gpu.fan_speed_pct) } else { gpu.fan_speed_pct };
                 let live_load = if idx == 0 { live.as_ref().and_then(|l| l.gpu_load_pct).or(gpu.load_pct) } else { gpu.load_pct };
                 let live_vram = if idx == 0 { live.as_ref().and_then(|l| l.gpu_vram_used_mb).or(gpu.vram_used_mb) } else { gpu.vram_used_mb };
+
+                let temp_pct = live_temp.map(|t| ((t / 100.0) * 100.0).clamp(0.0, 100.0)).unwrap_or(0.0);
+                let temp_col = match live_temp {
+                    Some(t) if t >= 85.0 => "var(--err)",
+                    Some(t) if t >= 72.0 => "var(--warn)",
+                    _ => "var(--accent)",
+                };
 
                 let rop_mismatch = match (gpu.rops, gpu.expected_rops) {
                     (Some(actual), Some(expected)) if actual < expected => Some((actual, expected)),
@@ -242,52 +249,58 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                         </div>
                     })}
 
-                    <section class="section">
-                        <div>
-                            <h2 class="hero-model">{gpu.name.clone()}</h2>
-                            <p class="hero-subline">
-                                {format!("{} · {} · {}", gpu.architecture, gpu.codename, gpu.process_nm)}
-                            </p>
-                        </div>
+                    // Hero Panel: Dual-Fan GPU Shroud Schematic + Machined Temp Dial & Readouts
+                    <div class="panel">
+                        <div class="hero-split">
+                            <GpuCardSchematic
+                                name=gpu.name.clone()
+                                architecture=gpu.architecture.clone()
+                                temp_c=live_temp
+                                fan_pct=live_fan
+                                spinning_fast=render_test_active.get()
+                            />
 
-                        <div class="metrics-strip">
-                            <div class="metric-item">
-                                <span class="metric-label">"Temperature"</span>
-                                <span class="metric-big mono">
-                                    {live_temp.map(|t| format!("{t:.0}°C")).unwrap_or_else(|| "—".into())}
-                                </span>
-                                <span class="metric-sub mono">
-                                    {live_hot.map(|h| format!("Hotspot {h:.0}°C")).unwrap_or_else(|| "—".into())}
-                                </span>
-                            </div>
-                            <div class="metric-item">
-                                <span class="metric-label">"Core Clock"</span>
-                                <span class="metric-big mono">
-                                    {live_clk.map(|c| format!("{c} MHz")).unwrap_or_else(|| "—".into())}
-                                </span>
-                                <span class="metric-sub mono">
-                                    {live_load.map(|l| format!("Load {l:.0}%")).unwrap_or_else(|| "—".into())}
-                                </span>
-                            </div>
-                            <div class="metric-item">
-                                <span class="metric-label">"Power"</span>
-                                <span class="metric-big mono">
-                                    {live_pow.map(|w| format!("{w:.1} W")).unwrap_or_else(|| "—".into())}
-                                </span>
-                                <span class="metric-sub mono">
-                                    {format!(
-                                        "Fan {} · Limit {}",
-                                        live_fan.map(|f| format!("{f}%")).unwrap_or_else(|| "—".into()),
-                                        gpu.power_limit_w.map(|l| format!("{l:.0}W")).unwrap_or_else(|| "—".into())
-                                    )}
-                                </span>
-                            </div>
-                            <div class="metric-item">
-                                <span class="metric-label">"VRAM"</span>
-                                <span class="metric-big mono">{format_mb_gb(gpu.vram_total_mb)}</span>
-                                <span class="metric-sub mono">
-                                    {live_vram.map(|v| format!("{} used", format_mb_gb(v))).unwrap_or_else(|| gpu.vram_type.clone())}
-                                </span>
+                            <div class="hero-right-col">
+                                <div>
+                                    <span class="micro-label">{format!("{} · {} · {}", gpu.architecture, gpu.codename, gpu.process_nm)}</span>
+                                    <h2 class="hero-model" style="margin-top: 4px;">{gpu.name.clone()}</h2>
+                                    <p class="hero-subline mono">
+                                        {format!("{} {} · Driver {}", format_mb_gb(gpu.vram_total_mb), gpu.vram_type, gpu.driver_version)}
+                                    </p>
+                                </div>
+
+                                <div class="gauge-and-stats">
+                                    <MachinedArcGauge
+                                        pct=temp_pct
+                                        value_text=live_temp.map(|t| format!("{t:.0}")).unwrap_or_else(|| "—".into())
+                                        unit="°C"
+                                        label="CORE TEMP"
+                                        color=temp_col
+                                        size=142
+                                    />
+                                    <div class="metrics-strip" style="flex: 1;">
+                                        <div class="metric-cell">
+                                            <span class="micro-label">"Clock / Load"</span>
+                                            <span class="metric-big mono">
+                                                {live_clk.map(|c| format!("{c} MHz")).unwrap_or_else(|| "—".into())}
+                                            </span>
+                                            <span class="metric-sub mono">
+                                                {live_load.map(|l| format!("Load {l:.0}%")).unwrap_or_else(|| "Load —".into())}
+                                            </span>
+                                        </div>
+                                        <div class="metric-cell">
+                                            <span class="micro-label">"Power / Hotspot"</span>
+                                            <span class="metric-big mono">
+                                                {live_pow.map(|w| format!("{w:.1} W")).unwrap_or_else(|| "—".into())}
+                                            </span>
+                                            <span class="metric-sub mono">
+                                                {live_hot.map(|h| format!("Hotspot {h:.0}°C")).unwrap_or_else(|| {
+                                                    live_vram.map(|v| format!("{} VRAM", format_mb_gb(v))).unwrap_or_else(|| "—".into())
+                                                })}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                         </div>
 
@@ -295,108 +308,83 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                             <div class="render-test-drawer">
                                 <GpuRenderTestCanvas running=render_test_active/>
                                 <div class="muted" style="font-size: 12.5px; max-width: 420px;">
-                                    "Light hardware render loop active to wake PCIe out of idle ASPM power-saving mode."
+                                    "Hardware-accelerated render load active to wake PCIe out of idle ASPM sleep and verify full lane width."
                                 </div>
                             </div>
                         </Show>
-                    </section>
+                    </div>
 
-                    <section class="section">
-                        <div class="cols-2">
-                            <div>
-                                <div class="section-head" style="margin-bottom: 10px;">
-                                    <h3 class="section-title">"Hardware"</h3>
-                                </div>
-                                <div class="kv-list">
-                                    <div class="kv-row">
-                                        <span class="kv-k">"Shaders / TMUs / ROPs"</span>
-                                        <span class="kv-v mono">
-                                            {format!(
-                                                "{} / {} / {}",
-                                                gpu.shaders.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                                                gpu.tmus.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                                                gpu.rops.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                                            )}
-                                        </span>
-                                    </div>
-                                    <div class="kv-row">
-                                        <span class="kv-k">"Memory"</span>
-                                        <span class="kv-v mono">{format!("{} {}", format_mb_gb(gpu.vram_total_mb), gpu.vram_type)}</span>
-                                    </div>
-                                    <div class="kv-row">
-                                        <span class="kv-k">"Bus & Bandwidth"</span>
-                                        <span class="kv-v mono">
-                                            {format!(
-                                                "{} · {}",
-                                                gpu.bus_width_bits.map(|b| format!("{b}-bit")).unwrap_or_else(|| "—".into()),
-                                                gpu.bandwidth_gbps.map(|bw| format!("{bw:.0} GB/s")).unwrap_or_else(|| "—".into())
-                                            )}
-                                        </span>
-                                    </div>
-                                    <div class="kv-row">
-                                        <span class="kv-k">"PCIe Link"</span>
-                                        <span class="kv-v mono">
-                                            {if pcie_max.is_empty() { pcie_cur } else { format!("{pcie_cur} ({pcie_max})") }}
-                                        </span>
-                                    </div>
-                                    <div class="kv-row">
-                                        <span class="kv-k">"Resizable BAR"</span>
-                                        <span class="kv-v">
-                                            {match gpu.rebar_enabled {
-                                                Some(true) => "Enabled",
-                                                Some(false) => "Disabled",
-                                                None => "Unknown",
-                                            }}
-                                        </span>
-                                    </div>
-                                </div>
+                    <div class="cols-2">
+                        <div class="panel">
+                            <div class="panel-head">
+                                <h3 class="panel-title">
+                                    <span class="panel-index mono">"01"</span>
+                                    "Silicon & Bus"
+                                </h3>
                             </div>
-
-                            <div>
-                                <div class="section-head" style="margin-bottom: 10px;">
-                                    <h3 class="section-title">"Driver & Identity"</h3>
+                            <div class="kv-list">
+                                <div class="kv-row">
+                                    <span class="kv-k">"Shaders / TMUs / ROPs"</span>
+                                    <span class="kv-v mono">
+                                        {format!(
+                                            "{} / {} / {}",
+                                            gpu.shaders.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                                            gpu.tmus.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                                            gpu.rops.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                                        )}
+                                    </span>
                                 </div>
-                                <div class="kv-list">
-                                    <div class="kv-row">
-                                        <span class="kv-k">"Subvendor"</span>
-                                        <span class="kv-v">{gpu.subvendor.clone()}</span>
-                                    </div>
-                                    <div class="kv-row">
-                                        <span class="kv-k">"PCI ID"</span>
-                                        <span class="kv-v mono">{format!("{:04X}:{:04X} (Rev {:02X})", gpu.vendor_id, gpu.device_id, gpu.revision)}</span>
-                                    </div>
-                                    <div class="kv-row">
-                                        <span class="kv-k">"Driver"</span>
-                                        <span class="kv-v mono">{gpu.driver_version.clone()}</span>
-                                    </div>
-                                    <div class="kv-row">
-                                        <span class="kv-k">"VBIOS"</span>
-                                        <span class="kv-v mono">{gpu.vbios_version.clone().unwrap_or_else(|| "—".into())}</span>
-                                    </div>
-                                    <div class="kv-row">
-                                        <span class="kv-k">"DirectX"</span>
-                                        <span class="kv-v">{gpu.directx_level.clone()}</span>
-                                    </div>
+                                <div class="kv-row">
+                                    <span class="kv-k">"Memory"</span>
+                                    <span class="kv-v mono">{format!("{} {}", format_mb_gb(gpu.vram_total_mb), gpu.vram_type)}</span>
+                                </div>
+                                <div class="kv-row">
+                                    <span class="kv-k">"Bus & Bandwidth"</span>
+                                    <span class="kv-v mono">
+                                        {format!(
+                                            "{} · {}",
+                                            gpu.bus_width_bits.map(|b| format!("{b}-bit")).unwrap_or_else(|| "—".into()),
+                                            gpu.bandwidth_gbps.map(|bw| format!("{bw:.0} GB/s")).unwrap_or_else(|| "—".into())
+                                        )}
+                                    </span>
+                                </div>
+                                <div class="kv-row">
+                                    <span class="kv-k">"PCIe Link"</span>
+                                    <span class="kv-v mono">
+                                        {if pcie_max.is_empty() { pcie_cur } else { format!("{pcie_cur} ({pcie_max})") }}
+                                    </span>
+                                </div>
+                                <div class="kv-row">
+                                    <span class="kv-k">"Resizable BAR"</span>
+                                    <span class="kv-v">
+                                        {match gpu.rebar_enabled {
+                                            Some(true) => "Enabled",
+                                            Some(false) => "Disabled",
+                                            None => "Unknown",
+                                        }}
+                                    </span>
+                                </div>
+                                <div class="kv-row">
+                                    <span class="kv-k">"Subvendor / PCI ID"</span>
+                                    <span class="kv-v mono">{format!("{} · {:04X}:{:04X}", gpu.subvendor, gpu.vendor_id, gpu.device_id)}</span>
+                                </div>
+                                <div class="kv-row">
+                                    <span class="kv-k">"VBIOS / DirectX"</span>
+                                    <span class="kv-v mono">{format!("{} · {}", gpu.vbios_version.clone().unwrap_or_else(|| "—".into()), gpu.directx_level)}</span>
                                 </div>
                             </div>
                         </div>
-                    </section>
 
-                    <section class="section">
-                        <div class="section-head">
-                            <h3 class="section-title">"Live Sensors"</h3>
-                            <button
-                                class="btn-link"
-                                on:click=move |_| show_graph.update(|v| *v = !*v)
-                            >
-                                {move || if show_graph.get() { "Hide graph" } else { "Show graph" }}
-                            </button>
+                        <div class="panel">
+                            <div class="panel-head">
+                                <h3 class="panel-title">
+                                    <span class="panel-index mono">"02"</span>
+                                    "Live Oscilloscope"
+                                </h3>
+                            </div>
+                            <OscilloscopeCanvas traces=gpu_traces theme=state.theme height_px=185 show_legend=true/>
                         </div>
-
-                        <Show when=move || show_graph.get()>
-                            <OscilloscopeCanvas traces=gpu_traces theme=state.theme height_px=180 show_legend=true/>
-                        </Show>
-                    </section>
+                    </div>
                 }.into_any()
             }}
         </div>

@@ -1,7 +1,8 @@
+use crate::components::hardware_visuals::{MachinedArcGauge, NvmeDriveSchematic};
 use crate::state::AppState;
 use crate::tauri_api::{
-    self, SmartAccess, format_capacity_bytes, format_tb_from_gb, mask_serial, severity_class,
-    severity_label,
+    self, SmartAccess, format_capacity_bytes, format_tb_from_gb, mask_serial, score_color,
+    severity_class, severity_label,
 };
 use leptos::prelude::*;
 
@@ -28,10 +29,10 @@ pub fn StorageView(state: AppState) -> impl IntoView {
 
             {move || {
                 let Some(snap) = state.snapshot.get() else {
-                    return view! { <div class="empty-state">"Querying storage drives…"</div> }.into_any();
+                    return view! { <div class="panel empty-state">"Querying storage drives…"</div> }.into_any();
                 };
                 if snap.drives.is_empty() {
-                    return view! { <div class="empty-state">"No storage drives detected."</div> }.into_any();
+                    return view! { <div class="panel empty-state">"No storage drives detected."</div> }.into_any();
                 }
 
                 let idx = state.selected_drive_idx.get().min(snap.drives.len() - 1);
@@ -40,14 +41,7 @@ pub fn StorageView(state: AppState) -> impl IntoView {
                 let health_score = drive.health_pct.unwrap_or(100);
                 let wear_used_pct = 100u8.saturating_sub(health_score);
                 let attr_count = drive.attributes.len();
-
-                let wear_bar_cls = if wear_used_pct >= 80 {
-                    "bar-fill bar-fill-err"
-                } else if wear_used_pct >= 50 {
-                    "bar-fill bar-fill-warn"
-                } else {
-                    "bar-fill bar-fill-accent"
-                };
+                let cap_label = format_capacity_bytes(drive.capacity_bytes);
 
                 view! {
                     {(snap.drives.len() > 1).then(|| view! {
@@ -97,65 +91,69 @@ pub fn StorageView(state: AppState) -> impl IntoView {
                         </div>
                     })}
 
-                    <section class="section">
-                        <div class="section-head">
-                            <div>
-                                <h2 class="hero-model">{drive.model.clone()}</h2>
-                                <p class="hero-subline">
-                                    {format!("{} · {} · {}", format_capacity_bytes(drive.capacity_bytes), drive.interface, drive.media_kind)}
-                                </p>
-                            </div>
-                            <span class=format!("status-pill {}", severity_class(drive.health_status))>
-                                <span class="status-dot"></span>
-                                {severity_label(drive.health_status)}
-                            </span>
-                        </div>
+                    // Hero Panel: M.2 NVMe Schematic + Machined Endurance Dial & Vitals
+                    <div class="panel">
+                        <div class="hero-split">
+                            <NvmeDriveSchematic
+                                model=drive.model.clone()
+                                interface=drive.interface.clone()
+                                capacity_label=cap_label.clone()
+                                wear_used_pct=wear_used_pct
+                                temp_c=drive.temp_c
+                            />
 
-                        <div class="metrics-strip">
-                            <div class="metric-item">
-                                <span class="metric-label">"Health"</span>
-                                <span class="metric-big mono">
-                                    {drive.health_pct.map(|h| format!("{h}%")).unwrap_or_else(|| "—".into())}
-                                </span>
-                                <span class="metric-sub mono">{format!("{wear_used_pct}% flash wear used")}</span>
-                            </div>
-                            <div class="metric-item">
-                                <span class="metric-label">"Temperature"</span>
-                                <span class="metric-big mono">
-                                    {drive.temp_c.map(|t| format!("{t:.0}°C")).unwrap_or_else(|| "—".into())}
-                                </span>
-                                <span class="metric-sub">
-                                    {drive.available_spare_pct.map(|s| format!("{s}% spare blocks")).unwrap_or_else(|| "—".into())}
-                                </span>
-                            </div>
-                            <div class="metric-item">
-                                <span class="metric-label">"Total Written"</span>
-                                <span class="metric-big mono">
-                                    {drive.total_writes_gb.map(format_tb_from_gb).unwrap_or_else(|| "—".into())}
-                                </span>
-                                <span class="metric-sub mono">
-                                    {drive.total_reads_gb.map(|r| format!("{} read", format_tb_from_gb(r))).unwrap_or_else(|| "—".into())}
-                                </span>
-                            </div>
-                            <div class="metric-item">
-                                <span class="metric-label">"Power-On Time"</span>
-                                <span class="metric-big mono">
-                                    {drive.power_on_hours.map(|h| format!("{h} h")).unwrap_or_else(|| "—".into())}
-                                </span>
-                                <span class="metric-sub mono">
-                                    {drive.media_errors.map(|e| format!("{e} media errors")).unwrap_or_else(|| "—".into())}
-                                </span>
+                            <div class="hero-right-col">
+                                <div class="panel-head">
+                                    <div>
+                                        <span class="micro-label">{format!("{} · {}", drive.interface, drive.media_kind)}</span>
+                                        <h2 class="hero-model" style="margin-top: 4px;">{drive.model.clone()}</h2>
+                                    </div>
+                                    <span class=format!("status-pill {}", severity_class(drive.health_status))>
+                                        <span class="status-dot"></span>
+                                        {severity_label(drive.health_status)}
+                                    </span>
+                                </div>
+
+                                <div class="gauge-and-stats">
+                                    <MachinedArcGauge
+                                        pct=health_score as f32
+                                        value_text=drive.health_pct.map(|h| h.to_string()).unwrap_or_else(|| "—".into())
+                                        unit="%"
+                                        label="ENDURANCE"
+                                        color=score_color(health_score)
+                                        size=142
+                                    />
+                                    <div class="metrics-strip" style="flex: 1;">
+                                        <div class="metric-cell">
+                                            <span class="micro-label">"Total Written"</span>
+                                            <span class="metric-big mono">
+                                                {drive.total_writes_gb.map(format_tb_from_gb).unwrap_or_else(|| "—".into())}
+                                            </span>
+                                            <span class="metric-sub mono">
+                                                {drive.total_reads_gb.map(|r| format!("{} read", format_tb_from_gb(r))).unwrap_or_else(|| "—".into())}
+                                            </span>
+                                        </div>
+                                        <div class="metric-cell">
+                                            <span class="micro-label">"Power-On / Errors"</span>
+                                            <span class="metric-big mono">
+                                                {drive.power_on_hours.map(|h| format!("{h} h")).unwrap_or_else(|| "—".into())}
+                                            </span>
+                                            <span class="metric-sub mono">
+                                                {drive.media_errors.map(|e| format!("{e} media errors")).unwrap_or_else(|| "—".into())}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                         </div>
+                    </div>
 
-                        <div class="bar-track bar-track-md">
-                            <div class=wear_bar_cls style=format!("width: {}%;", wear_used_pct.max(2))></div>
-                        </div>
-                    </section>
-
-                    <section class="section">
-                        <div class="section-head">
-                            <h3 class="section-title">"Drive Details"</h3>
+                    <div class="panel">
+                        <div class="panel-head">
+                            <h3 class="panel-title">
+                                <span class="panel-index mono">"01"</span>
+                                "Drive Details"
+                            </h3>
                         </div>
                         <div class="kv-list">
                             <div class="kv-row">
@@ -181,36 +179,42 @@ pub fn StorageView(state: AppState) -> impl IntoView {
                                 </span>
                             </div>
                             <div class="kv-row">
-                                <span class="kv-k">"TRIM"</span>
-                                <span class="kv-v">
-                                    {match drive.trim_enabled {
-                                        Some(true) => "Active",
-                                        Some(false) => "Disabled",
-                                        None => "Unknown",
-                                    }}
+                                <span class="kv-k">"Spare Flash / TRIM"</span>
+                                <span class="kv-v mono">
+                                    {format!(
+                                        "{} · {}",
+                                        drive.available_spare_pct.map(|s| format!("{s}% spare")).unwrap_or_else(|| "—".into()),
+                                        match drive.trim_enabled {
+                                            Some(true) => "TRIM Active",
+                                            Some(false) => "TRIM Disabled",
+                                            None => "TRIM Unknown",
+                                        }
+                                    )}
                                 </span>
                             </div>
                         </div>
-                    </section>
+                    </div>
 
-                    // Progressive disclosure for full SMART attribute table
-                    <section class="section">
-                        <div class="section-head">
-                            <h3 class="section-title">{format!("SMART Attributes ({attr_count})")}</h3>
+                    <div class="panel">
+                        <div class="panel-head">
+                            <h3 class="panel-title">
+                                <span class="panel-index mono">"02"</span>
+                                {format!("SMART Attributes ({attr_count})")}
+                            </h3>
                             <div class="header-actions">
                                 <Show when=move || show_smart.get()>
                                     <button
-                                        class="btn-link"
+                                        class="btn btn-sm"
                                         on:click=move |_| show_raw_hex.update(|v| *v = !*v)
                                     >
-                                        {move || if show_raw_hex.get() { "Hide raw hex" } else { "Show raw hex" }}
+                                        {move || if show_raw_hex.get() { "Hide hex" } else { "Show raw hex" }}
                                     </button>
                                 </Show>
                                 <button
-                                    class="btn-link"
+                                    class="btn btn-sm"
                                     on:click=move |_| show_smart.update(|v| *v = !*v)
                                 >
-                                    {move || if show_smart.get() { "Hide table" } else { "Inspect attributes" }}
+                                    {move || if show_smart.get() { "Hide table" } else { "Inspect SMART" }}
                                 </button>
                             </div>
                         </div>
@@ -263,7 +267,7 @@ pub fn StorageView(state: AppState) -> impl IntoView {
                                 }.into_any()
                             }}
                         </Show>
-                    </section>
+                    </div>
                 }.into_any()
             }}
         </div>

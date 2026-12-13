@@ -122,53 +122,64 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
 
             // STORAGE BENCHMARK
             <Show when=move || mode.get() == BenchMode::Storage>
-                <div class="bench-bar">
-                    <div class="bench-bar-row">
-                        <div class="field-group">
-                            <label class="field-label">"Target drive"</label>
-                            <div class="target-row">
-                                <input
-                                    type="text"
-                                    class="text-input mono"
-                                    prop:value=move || target_path.get()
-                                    on:input=move |ev| target_path.set(event_target_value(&ev))
-                                />
-                                <button
-                                    class="btn"
-                                    disabled=move || disk_running.get()
-                                    on:click=move |_| {
-                                        wasm_bindgen_futures::spawn_local(async move {
-                                            if let Some(dir) = tauri_api::pick_folder().await {
-                                                target_path.set(dir);
-                                            }
-                                        });
-                                    }
-                                >
-                                    "Browse"
-                                </button>
-                                {move || state.snapshot.get().map(|snap| {
-                                    let letters: Vec<String> = snap.drives.iter()
-                                        .flat_map(|d| d.drive_letters.iter().cloned())
-                                        .collect();
-                                    letters.into_iter().map(|dl| {
-                                        let path_val = if dl.ends_with('\\') { dl.clone() } else { format!("{dl}\\") };
-                                        let path_chk = path_val.clone();
-                                        view! {
-                                            <button
-                                                class=move || if target_path.get() == path_chk { "btn btn-sm btn-primary mono" } else { "btn btn-sm mono" }
-                                                on:click=move |_| target_path.set(path_val.clone())
-                                            >
-                                                {dl}
-                                            </button>
+                <div class="panel">
+                    <div class="panel-head">
+                        <h2 class="panel-title">
+                            <span class="panel-index mono">"01"</span>
+                            "Storage Test Deck"
+                        </h2>
+                        <span class="mono faint" style="font-size: 11.5px;">
+                            {move || match wear_estimate.get() {
+                                Some(est) => format!("~{:.2} GB write footprint ({:.4}% of 600 TBW)", est.estimated_write_gb, est.pct_of_600tbw),
+                                None => "Estimating write footprint…".into(),
+                            }}
+                        </span>
+                    </div>
+
+                    <div class="field-group">
+                        <label class="field-label">"Target Drive"</label>
+                        <div class="target-row">
+                            <input
+                                type="text"
+                                class="text-input mono"
+                                prop:value=move || target_path.get()
+                                on:input=move |ev| target_path.set(event_target_value(&ev))
+                            />
+                            <button
+                                class="btn"
+                                disabled=move || disk_running.get()
+                                on:click=move |_| {
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        if let Some(dir) = tauri_api::pick_folder().await {
+                                            target_path.set(dir);
                                         }
-                                    }).collect_view()
-                                })}
-                            </div>
+                                    });
+                                }
+                            >
+                                "Browse"
+                            </button>
+                            {move || state.snapshot.get().map(|snap| {
+                                let letters: Vec<String> = snap.drives.iter()
+                                    .flat_map(|d| d.drive_letters.iter().cloned())
+                                    .collect();
+                                letters.into_iter().map(|dl| {
+                                    let path_val = if dl.ends_with('\\') { dl.clone() } else { format!("{dl}\\") };
+                                    let path_chk = path_val.clone();
+                                    view! {
+                                        <button
+                                            class=move || if target_path.get() == path_chk { "btn btn-sm btn-primary mono" } else { "btn btn-sm mono" }
+                                            on:click=move |_| target_path.set(path_val.clone())
+                                        >
+                                            {dl}
+                                        </button>
+                                    }
+                                }).collect_view()
+                            })}
                         </div>
                     </div>
 
                     <div class="field-group">
-                        <label class="field-label">"Preset"</label>
+                        <label class="field-label">"Workload Preset"</label>
                         <div class="preset-row">
                             {[DiskBenchPreset::Quick, DiskBenchPreset::Standard, DiskBenchPreset::NvmePeak, DiskBenchPreset::RealWorld]
                                 .into_iter()
@@ -189,15 +200,9 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                     </div>
 
                     <div class="bench-bar-row">
-                        <div class="muted" style="font-size: 12.5px;">
-                            {move || match wear_estimate.get() {
-                                Some(est) => format!(
-                                    "Estimated write footprint: {:.2} GB ({:.4}% of 600 TBW)",
-                                    est.estimated_write_gb, est.pct_of_600tbw
-                                ),
-                                None => "Calculating write footprint…".into(),
-                            }}
-                        </div>
+                        <span class="muted" style="font-size: 12px;">
+                            "Unbuffered Win32 IOCP sequential & 4K random suite with thermal watchdog."
+                        </span>
                         <div>
                             <Show
                                 when=move || disk_running.get()
@@ -218,7 +223,7 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                 <Show when=move || disk_running.get()>
                     <div class="running-note">
                         <div class="pulse-dot"></div>
-                        <span>"Measuring unbuffered sequential & random 4K throughput and latency…"</span>
+                        <span>"Measuring unbuffered sequential & random 4K throughput and p99 latency…"</span>
                     </div>
                 </Show>
 
@@ -228,11 +233,14 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                     let md_res = res.clone();
 
                     view! {
-                        <section class="section">
-                            <div class="section-head">
+                        <div class="panel">
+                            <div class="panel-head">
                                 <div>
-                                    <h3 class="section-title" style="color: var(--ink); font-size: 14px;">{res.drive_model.clone()}</h3>
-                                    <div class="muted mono" style="font-size: 12px; margin-top: 2px;">
+                                    <h3 class="panel-title">
+                                        <span class="panel-index mono">"02"</span>
+                                        {res.drive_model.clone()}
+                                    </h3>
+                                    <div class="muted mono" style="font-size: 11.5px; margin-top: 3px;">
                                         {format!(
                                             "{} · {} · {:.2} GB written{}",
                                             res.target_path,
@@ -273,14 +281,14 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                                     view! {
                                         <div class="bench-meter-row">
                                             <div class="bench-meter-head">
-                                                <span class="mono" style="font-weight: 550;">{row.label}</span>
-                                                <span class="faint mono" style="font-size: 12px;">
+                                                <span class="mono" style="font-weight: 600;">{row.label}</span>
+                                                <span class="faint mono" style="font-size: 11.5px;">
                                                     {format!("{}KB · Q{}T{}", row.block_kb, row.queue_depth, row.threads)}
                                                 </span>
                                             </div>
                                             <div class="rw-stack">
                                                 <div class="rw-line">
-                                                    <span class="rw-tag">"Read"</span>
+                                                    <span class="rw-tag">"READ"</span>
                                                     <div class="bar-track bar-track-md">
                                                         <div class="bar-fill bar-fill-accent" style=format!("width: {r_pct:.1}%;")></div>
                                                     </div>
@@ -289,9 +297,9 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                                                     <span class="rw-num rw-hide-sm mono faint">{format!("p99 {:.0} µs", row.read_p99_us)}</span>
                                                 </div>
                                                 <div class="rw-line">
-                                                    <span class="rw-tag">"Write"</span>
+                                                    <span class="rw-tag">"WRITE"</span>
                                                     <div class="bar-track bar-track-md">
-                                                        <div class="bar-fill" style=format!("width: {w_pct:.1}%; opacity: 0.65;")></div>
+                                                        <div class="bar-fill" style=format!("width: {w_pct:.1}%;")></div>
                                                     </div>
                                                     <span class="rw-num mono">{format!("{:.1} MB/s", row.write_mb_s)}</span>
                                                     <span class="rw-num rw-hide-sm mono muted">{format!("{} IOPS", format_iops(row.write_iops))}</span>
@@ -302,20 +310,23 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                                     }
                                 }).collect_view()}
                             </div>
-                        </section>
+                        </div>
                     }
                 })}
             </Show>
 
             // CPU BENCHMARK
             <Show when=move || mode.get() == BenchMode::Cpu>
-                <div class="bench-bar">
+                <div class="panel">
                     <div class="bench-bar-row">
                         <div>
-                            <div style="font-weight: 550; font-size: 14px;">"Multi-Kernel CPU Benchmark"</div>
-                            <div class="muted" style="font-size: 12.5px; margin-top: 2px;">
-                                "Runs Integer, Crypto, Matrix FP, and Cache kernels across single-thread and all cores."
-                            </div>
+                            <h2 class="panel-title">
+                                <span class="panel-index mono">"01"</span>
+                                "Multi-Kernel CPU Benchmark"
+                            </h2>
+                            <p class="hero-subline">
+                                "Deterministic Integer, Crypto, Matrix FP, and Cache kernels across 1T and all threads."
+                            </p>
                         </div>
                         <button
                             class="btn btn-primary btn-lg"
@@ -352,9 +363,12 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                     let max_score = entries.iter().map(|e| e.2).max().unwrap_or(1).max(1) as f64;
 
                     view! {
-                        <section class="section">
-                            <div class="section-head">
-                                <h3 class="section-title">"Score"</h3>
+                        <div class="panel">
+                            <div class="panel-head">
+                                <h3 class="panel-title">
+                                    <span class="panel-index mono">"02"</span>
+                                    "Results"
+                                </h3>
                                 <button
                                     class=move || if state.pin_cpu_bench.get() { "btn btn-sm btn-primary" } else { "btn btn-sm" }
                                     on:click=move |_| state.pin_cpu_bench.update(|v| *v = !*v)
@@ -364,38 +378,39 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                             </div>
 
                             <div class="metrics-strip">
-                                <div class="metric-item">
-                                    <span class="metric-label">"Single-Core"</span>
+                                <div class="metric-cell">
+                                    <span class="micro-label">"Single-Core"</span>
                                     <span class="metric-big mono">{res.single_core_score}</span>
                                     <span class="metric-sub">"1 thread"</span>
                                 </div>
-                                <div class="metric-item">
-                                    <span class="metric-label">"Multi-Core"</span>
+                                <div class="metric-cell">
+                                    <span class="micro-label">"Multi-Core"</span>
                                     <span class="metric-big mono accent-text">{res.multi_core_score}</span>
                                     <span class="metric-sub">{format!("{} threads", res.threads_used)}</span>
                                 </div>
-                                <div class="metric-item">
-                                    <span class="metric-label">"Scaling"</span>
+                                <div class="metric-cell">
+                                    <span class="micro-label">"MP Scaling"</span>
                                     <span class="metric-big mono">{format!("{:.2}×", res.mp_ratio)}</span>
                                     <span class="metric-sub mono">{format!("{:.1}s", res.elapsed_secs)}</span>
                                 </div>
-                            </div>
-
-                            <div class="kv-list" style="margin-top: 8px;">
-                                <div class="kv-row">
-                                    <span class="kv-k">"Integer / Crypto (1T)"</span>
-                                    <span class="kv-v mono">{format!("{} / {}", res.integer_st, res.crypto_st)}</span>
-                                </div>
-                                <div class="kv-row">
-                                    <span class="kv-k">"Matrix FP / Cache (1T)"</span>
-                                    <span class="kv-v mono">{format!("{} / {}", res.fp_matrix_st, res.cache_mem_st)}</span>
+                                <div class="metric-cell">
+                                    <span class="micro-label">"Sub-Kernels (1T)"</span>
+                                    <span class="metric-sub mono" style="margin-top: 4px;">
+                                        {format!("INT {} · CRY {}", res.integer_st, res.crypto_st)}
+                                    </span>
+                                    <span class="metric-sub mono">
+                                        {format!("FMA {} · MEM {}", res.fp_matrix_st, res.cache_mem_st)}
+                                    </span>
                                 </div>
                             </div>
-                        </section>
+                        </div>
 
-                        <section class="section">
-                            <div class="section-head">
-                                <h3 class="section-title">"Reference Comparison"</h3>
+                        <div class="panel">
+                            <div class="panel-head">
+                                <h3 class="panel-title">
+                                    <span class="panel-index mono">"03"</span>
+                                    "Reference Comparison"
+                                </h3>
                                 <div class="segmented seg-sm">
                                     <button
                                         class=move || if cpu_chart_metric.get() == CpuChartMetric::MultiCore { "seg-btn active" } else { "seg-btn" }
@@ -419,12 +434,12 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                                         <div class=if is_mine { "ref-row ref-row-mine" } else { "ref-row" }>
                                             <div class="ref-name">
                                                 <span>{name}</span>
-                                                <span class="faint mono" style="font-size: 11.5px;">{cores}</span>
+                                                <span class="faint mono" style="font-size: 11px;">{cores}</span>
                                             </div>
                                             <div class="bar-track bar-track-md">
                                                 <div
                                                     class=if is_mine { "bar-fill bar-fill-accent" } else { "bar-fill" }
-                                                    style=format!("width: {pct:.1}%; opacity: {};", if is_mine { "1" } else { "0.35" })
+                                                    style=format!("width: {pct:.1}%; opacity: {};", if is_mine { "1" } else { "0.42" })
                                                 ></div>
                                             </div>
                                             <span class="ref-score mono">{score}</span>
@@ -432,7 +447,7 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                                     }
                                 }).collect_view()}
                             </div>
-                        </section>
+                        </div>
                     }
                 })}
             </Show>
