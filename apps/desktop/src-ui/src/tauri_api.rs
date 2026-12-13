@@ -659,6 +659,127 @@ pub async fn elevate_admin() -> Result<(), String> {
     tauri_invoke_unit("cmd_elevate_admin", &serde_json::json!({})).await
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct BenchProgress {
+    pub running: bool,
+    pub kind: String,
+    pub pct: f32,
+    pub stage: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryBenchResult {
+    pub block_mb: usize,
+    pub threads_used: usize,
+    pub read_gb_s: f64,
+    pub write_gb_s: f64,
+    pub copy_gb_s: f64,
+    pub latency_ns: f64,
+    pub integrity_errors: u64,
+    pub elapsed_secs: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct StressStatus {
+    pub running: bool,
+    pub mode: String,
+    pub elapsed_secs: f64,
+    pub iterations: u64,
+    pub errors: u64,
+    pub threads: usize,
+    pub ram_checked_mb: usize,
+    pub status_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PassportVerifyPayload {
+    pub schema_version: String,
+    pub app_version: String,
+    pub generated_at_utc: String,
+    pub custom_title: Option<String>,
+    pub snapshot: SystemSnapshot,
+    pub doctor: DoctorReport,
+    pub cpu_bench: Option<CpuBenchResult>,
+    pub disk_bench: Option<DiskBenchResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PassportVerifyResult {
+    pub valid: bool,
+    pub expected_sha256: String,
+    pub computed_sha256: String,
+    pub summary: String,
+    pub payload: Option<PassportVerifyPayload>,
+}
+
+pub async fn get_bench_progress() -> Result<BenchProgress, String> {
+    tauri_invoke("cmd_get_bench_progress", &serde_json::json!({})).await
+}
+
+pub async fn cancel_cpu_bench() -> Result<(), String> {
+    tauri_invoke_unit("cmd_cancel_cpu_bench", &serde_json::json!({})).await
+}
+
+pub async fn run_mem_bench(block_mb: Option<usize>) -> Result<MemoryBenchResult, String> {
+    tauri_invoke(
+        "cmd_run_mem_bench",
+        &serde_json::json!({ "blockMb": block_mb }),
+    )
+    .await
+}
+
+pub async fn cancel_mem_bench() -> Result<(), String> {
+    tauri_invoke_unit("cmd_cancel_mem_bench", &serde_json::json!({})).await
+}
+
+pub async fn start_stress(mode: &str, ram_mb: Option<usize>) -> Result<StressStatus, String> {
+    tauri_invoke(
+        "cmd_start_stress",
+        &serde_json::json!({ "mode": mode, "ramMb": ram_mb }),
+    )
+    .await
+}
+
+pub async fn stop_stress() -> Result<StressStatus, String> {
+    tauri_invoke("cmd_stop_stress", &serde_json::json!({})).await
+}
+
+pub async fn get_stress_status() -> Result<StressStatus, String> {
+    tauri_invoke("cmd_get_stress_status", &serde_json::json!({})).await
+}
+
+pub async fn verify_passport_file(path: String) -> Result<PassportVerifyResult, String> {
+    tauri_invoke(
+        "cmd_verify_passport_file",
+        &serde_json::json!({ "path": path }),
+    )
+    .await
+}
+
+pub async fn export_csv_log(output_path: String, csv_content: String) -> Result<String, String> {
+    tauri_invoke(
+        "cmd_export_csv_log",
+        &serde_json::json!({ "outputPath": output_path, "csvContent": csv_content }),
+    )
+    .await
+}
+
+pub async fn toggle_mini_hud() -> Result<bool, String> {
+    tauri_invoke("cmd_toggle_mini_hud", &serde_json::json!({})).await
+}
+
+pub async fn pick_open_file(filter_name: &str, exts: &[&str]) -> Option<String> {
+    let args = serde_json::json!({
+        "options": {
+            "multiple": false,
+            "directory": false,
+            "filters": [{ "name": filter_name, "extensions": exts }]
+        }
+    });
+    let val: serde_json::Value = tauri_invoke("plugin:dialog|open", &args).await.ok()?;
+    val.as_str().map(ToString::to_string)
+}
+
 // ---------------------------------------------------------------------------
 // Native Tauri 2 Dialog Helpers
 // ---------------------------------------------------------------------------

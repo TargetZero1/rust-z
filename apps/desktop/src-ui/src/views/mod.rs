@@ -5,4 +5,5 @@ pub mod graphics;
 pub mod memory;
 pub mod overview;
 pub mod passport;
+pub mod sensors;
 pub mod storage;

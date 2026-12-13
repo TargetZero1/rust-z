@@ -1,10 +1,19 @@
 use crate::tauri_api::{
-    self, CpuBenchResult, DiskBenchResult, DoctorReport, LiveTelemetrySample, SystemSnapshot,
+    self, CpuBenchResult, DiskBenchResult, DoctorReport, LiveTelemetrySample, MemoryBenchResult,
+    SystemSnapshot,
 };
 use leptos::prelude::*;
 use std::collections::VecDeque;
 
-pub const MAX_HISTORY: usize = 90;
+pub const MAX_HISTORY: usize = 180;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BenchHistoryEntry {
+    pub kind: String,
+    pub label: String,
+    pub primary_metric: String,
+    pub secondary_metric: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
@@ -13,8 +22,9 @@ pub enum NavTab {
     Memory,
     Graphics,
     Storage,
-    Benchmarks,
     BatteryPower,
+    Sensors,
+    Benchmarks,
     Passport,
 }
 
@@ -26,8 +36,9 @@ impl NavTab {
             Self::Memory => "Memory",
             Self::Graphics => "Graphics",
             Self::Storage => "Storage",
-            Self::Benchmarks => "Benchmarks",
             Self::BatteryPower => "Battery & Power",
+            Self::Sensors => "Sensors Matrix",
+            Self::Benchmarks => "Bench & Stress",
             Self::Passport => "PC Passport",
         }
     }
@@ -39,9 +50,10 @@ impl NavTab {
             Self::Memory => "3",
             Self::Graphics => "4",
             Self::Storage => "5",
-            Self::Benchmarks => "6",
-            Self::BatteryPower => "7",
-            Self::Passport => "8",
+            Self::BatteryPower => "6",
+            Self::Sensors => "7",
+            Self::Benchmarks => "8",
+            Self::Passport => "9",
         }
     }
 
@@ -52,9 +64,10 @@ impl NavTab {
             "3" => Some(Self::Memory),
             "4" => Some(Self::Graphics),
             "5" => Some(Self::Storage),
-            "6" => Some(Self::Benchmarks),
-            "7" => Some(Self::BatteryPower),
-            "8" => Some(Self::Passport),
+            "6" => Some(Self::BatteryPower),
+            "7" => Some(Self::Sensors),
+            "8" => Some(Self::Benchmarks),
+            "9" => Some(Self::Passport),
             _ => None,
         }
     }
@@ -211,6 +224,9 @@ pub struct AppState {
     pub toast: RwSignal<Option<(String, bool)>>,
     pub cpu_bench_result: RwSignal<Option<CpuBenchResult>>,
     pub disk_bench_result: RwSignal<Option<DiskBenchResult>>,
+    pub mem_bench_result: RwSignal<Option<MemoryBenchResult>>,
+    pub bench_history: RwSignal<Vec<BenchHistoryEntry>>,
+    pub mini_hud_open: RwSignal<bool>,
     pub pin_cpu_bench: RwSignal<bool>,
     pub pin_disk_bench: RwSignal<bool>,
     pub selected_gpu_idx: RwSignal<usize>,
@@ -249,6 +265,9 @@ impl AppState {
             toast: RwSignal::new(None),
             cpu_bench_result: RwSignal::new(None),
             disk_bench_result: RwSignal::new(None),
+            mem_bench_result: RwSignal::new(None),
+            bench_history: RwSignal::new(Vec::new()),
+            mini_hud_open: RwSignal::new(false),
             pin_cpu_bench: RwSignal::new(true),
             pin_disk_bench: RwSignal::new(true),
             selected_gpu_idx: RwSignal::new(0),
@@ -333,6 +352,26 @@ impl AppState {
             if let Ok(sample) = tauri_api::sample_live().await {
                 state.history.update(|h| h.push_sample(&sample));
                 state.live_sample.set(Some(sample));
+            }
+        });
+    }
+
+    pub fn reset_history(&self) {
+        let latest = self.live_sample.get_untracked();
+        self.history.update(|h| {
+            *h = TelemetryHistory::default();
+            if let Some(s) = latest.as_ref() {
+                h.push_sample(s);
+            }
+        });
+        self.push_toast("Telemetry min/max history cleared.", false);
+    }
+
+    pub fn record_bench_history(&self, entry: BenchHistoryEntry) {
+        self.bench_history.update(|list| {
+            list.insert(0, entry);
+            if list.len() > 12 {
+                list.truncate(12);
             }
         });
     }

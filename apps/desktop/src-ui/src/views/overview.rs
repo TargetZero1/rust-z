@@ -8,6 +8,15 @@ use crate::tauri_api::{
 use leptos::prelude::*;
 use std::collections::HashSet;
 
+fn severity_rank(sev: HealthSeverity) -> u8 {
+    match sev {
+        HealthSeverity::Critical => 0,
+        HealthSeverity::Caution => 1,
+        HealthSeverity::Info => 2,
+        HealthSeverity::Optimal => 3,
+    }
+}
+
 #[component]
 pub fn OverviewView(state: AppState) -> impl IntoView {
     let expanded_codes = RwSignal::new(HashSet::<String>::new());
@@ -50,7 +59,6 @@ pub fn OverviewView(state: AppState) -> impl IntoView {
             .get()
             .map(|l| l.cpu_clock_mhz)
             .unwrap_or(snap.cpu.live_clock_mhz);
-        // Short clean CPU model for floating callout
         let short = snap
             .cpu
             .brand
@@ -133,7 +141,17 @@ pub fn OverviewView(state: AppState) -> impl IntoView {
                 // Right Health Score Frosted Column (Concept A)
                 <div class="panel health-rail-card">
                     <div class="panel-head">
-                        <h2 class="panel-title">"Health Score"</h2>
+                        <div class="health-head-left">
+                            <h2 class="panel-title">"Health Score"</h2>
+                            {move || state.doctor.get().map(|doc| {
+                                let (lbl, cls) = match doc.verdict {
+                                    BuyerVerdict::Buy => ("BUY", "verdict-badge verdict-buy"),
+                                    BuyerVerdict::Negotiate => ("NEGOTIATE", "verdict-badge verdict-negotiate"),
+                                    BuyerVerdict::WalkAway => ("WALK AWAY", "verdict-badge verdict-walk"),
+                                };
+                                view! { <span class=cls>{lbl}</span> }
+                            })}
+                        </div>
                         <button
                             class="btn-link"
                             on:click=move |_| state.active_tab.set(NavTab::Passport)
@@ -154,9 +172,6 @@ pub fn OverviewView(state: AppState) -> impl IntoView {
                             BuyerVerdict::WalkAway => "Issues Found".to_string(),
                         };
 
-                        let ram_pct = snap.as_ref().map(|s| {
-                            ((s.memory.used_mb as f32 / s.memory.total_mb.max(1) as f32) * 100.0).round() as u8
-                        }).unwrap_or(h.memory_pcie);
                         let storage_lbl = snap.as_ref()
                             .and_then(|s| s.drives.first().and_then(|d| d.health_pct))
                             .map(|v| format!("{v}%"))
@@ -175,9 +190,10 @@ pub fn OverviewView(state: AppState) -> impl IntoView {
                         }).unwrap_or_else(|| "—".into());
                         let sec_lbl = if h.security_firmware >= 90 { "Verified, secure" } else { "Review firmware" };
 
+                        let verdict_summary = doc.verdict_summary;
                         let rows: [(&str, String, u8); 5] = [
                             ("Storage", storage_lbl, h.storage),
-                            ("Memory", format!("{ram_pct}%"), ram_pct),
+                            ("Memory", format!("{}%", h.memory_pcie), h.memory_pcie),
                             ("Thermals", therm_lbl, h.thermals),
                             ("Battery", bat_lbl, h.battery),
                             ("Security", sec_lbl.into(), h.security_firmware),
@@ -191,9 +207,13 @@ pub fn OverviewView(state: AppState) -> impl IntoView {
                                     unit="/ 100"
                                     subtitle=verdict_txt
                                     color="var(--accent)"
-                                    size=156
+                                    size=152
                                 />
                             </div>
+
+                            {(!verdict_summary.trim().is_empty()).then(|| view! {
+                                <div class="verdict-summary">{verdict_summary}</div>
+                            })}
 
                             <div class="pillars-stack">
                                 {rows.into_iter().map(|(label, val_txt, pct)| view! {
@@ -283,67 +303,139 @@ pub fn OverviewView(state: AppState) -> impl IntoView {
                 </button>
             </div>
 
-            // Only show Rig Doctor alerts panel below when notable findings exist
-            {move || {
-                let doc = state.doctor.get()?;
-                let notable: Vec<_> = doc.findings.into_iter().filter(|f| f.severity != HealthSeverity::Optimal).collect();
-                if notable.is_empty() {
-                    return None;
-                }
-                Some(view! {
-                    <div class="panel">
-                        <div class="panel-head">
-                            <h2 class="panel-title">"Rig Doctor Findings"</h2>
-                            <span class="mono faint" style="font-size: 11.5px;">{format!("{} items", notable.len())}</span>
-                        </div>
-                        <div class="finding-list">
-                            {notable.into_iter().map(|f| {
+            // Always-Visible Rig Doctor Audit Summary Strip
+            <div class="panel doctor-audit-strip">
+                <div class="panel-head">
+                    <div class="doctor-audit-head-left">
+                        <h2 class="panel-title">"Rig Doctor Audit"</h2>
+                        {move || state.doctor.get().map(|doc| {
+                            let flagged = doc.findings.iter().filter(|f| f.severity != HealthSeverity::Optimal).count();
+                            let cls = if flagged == 0 { "status-pill sev-optimal mono" } else { "status-pill sev-caution mono" };
+                            view! {
+                                <span class=cls>
+                                    <span class="status-dot"></span>
+                                    {format!("{}/{} checks passed", doc.passed_checks, doc.total_checks)}
+                                </span>
+                            }
+                        })}
+                    </div>
+                    <div class="header-actions">
+                        <button class="btn btn-sm" on:click=move |_| state.active_tab.set(NavTab::Sensors)>
+                            "Sensors Matrix →"
+                        </button>
+                        <button class="btn btn-sm" on:click=move |_| state.active_tab.set(NavTab::Benchmarks)>
+                            "Bench & Stress →"
+                        </button>
+                        <button class="btn btn-sm btn-primary" on:click=move |_| state.active_tab.set(NavTab::Passport)>
+                            "Verify Passport →"
+                        </button>
+                    </div>
+                </div>
+
+                {move || {
+                    let Some(doc) = state.doctor.get() else {
+                        return view! { <div class="muted" style="font-size: 12.5px;">"Evaluating hardware diagnostics…"</div> }.into_any();
+                    };
+
+                    let mut findings = doc.findings;
+                    findings.sort_by_key(|f| severity_rank(f.severity));
+
+                    if findings.is_empty() {
+                        return view! {
+                            <div class="doctor-pill-strip">
+                                <span class="doctor-check-pill sev-optimal">
+                                    <span class="status-dot"></span>
+                                    "All diagnostic checks optimal · Zero issues detected"
+                                </span>
+                            </div>
+                        }.into_any();
+                    }
+
+                    let findings_for_drawer = findings.clone();
+                    view! {
+                        <div class="doctor-pill-strip">
+                            {findings.into_iter().map(|f| {
                                 let code_click = f.code.clone();
-                                let code_open = f.code.clone();
-                                let code_check = f.code.clone();
+                                let code_active = f.code;
                                 let sev_cls = severity_class(f.severity);
-                                let sev_lbl = severity_label(f.severity);
-                                let detail = f.detail.clone();
-                                let fix = f.fix_hint.clone();
-                                let has_fix = !fix.trim().is_empty();
+                                let title = f.title;
                                 view! {
-                                    <div class="finding-row">
-                                        <button
-                                            class="finding-btn"
-                                            on:click=move |_| {
-                                                expanded_codes.update(|set| {
-                                                    if !set.remove(&code_click) {
-                                                        set.insert(code_click.clone());
-                                                    }
-                                                });
+                                    <button
+                                        class=move || {
+                                            if expanded_codes.get().contains(&code_active) {
+                                                format!("doctor-check-pill {sev_cls} active")
+                                            } else {
+                                                format!("doctor-check-pill {sev_cls}")
                                             }
-                                        >
-                                            <div class="finding-left">
-                                                <span class=format!("status-pill {sev_cls}")>
-                                                    <span class="status-dot"></span>
-                                                    {sev_lbl}
-                                                </span>
-                                                <span class="finding-title">{f.title.clone()}</span>
-                                            </div>
-                                            <span class="faint">
-                                                {move || if expanded_codes.get().contains(&code_open) { "−" } else { "+" }}
-                                            </span>
-                                        </button>
-                                        <Show when=move || expanded_codes.get().contains(&code_check)>
-                                            <div class="finding-body">
-                                                <div>{detail.clone()}</div>
-                                                {has_fix.then(|| view! {
-                                                    <div class="finding-fix">{fix.clone()}</div>
-                                                })}
-                                            </div>
-                                        </Show>
-                                    </div>
+                                        }
+                                        title="Click to inspect details & fix hint"
+                                        on:click=move |_| {
+                                            expanded_codes.update(|set| {
+                                                if !set.remove(&code_click) {
+                                                    set.insert(code_click.clone());
+                                                }
+                                            });
+                                        }
+                                    >
+                                        <span class="status-dot"></span>
+                                        <span>{title}</span>
+                                    </button>
                                 }
                             }).collect_view()}
                         </div>
-                    </div>
-                })
-            }}
+
+                        {move || {
+                            let open = expanded_codes.get();
+                            let active_items: Vec<_> = findings_for_drawer
+                                .iter()
+                                .filter(|f| open.contains(&f.code))
+                                .cloned()
+                                .collect();
+                            if active_items.is_empty() {
+                                return None;
+                            }
+                            Some(view! {
+                                <div class="finding-list doctor-finding-drawer">
+                                    {active_items.into_iter().map(|f| {
+                                        let code_close = f.code;
+                                        let sev_cls = severity_class(f.severity);
+                                        let sev_lbl = severity_label(f.severity);
+                                        let has_fix = !f.fix_hint.trim().is_empty();
+                                        view! {
+                                            <div class="finding-row">
+                                                <button
+                                                    class="finding-btn"
+                                                    on:click=move |_| {
+                                                        expanded_codes.update(|set| {
+                                                            set.remove(&code_close);
+                                                        });
+                                                    }
+                                                >
+                                                    <div class="finding-left">
+                                                        <span class=format!("status-pill {sev_cls}")>
+                                                            <span class="status-dot"></span>
+                                                            {sev_lbl}
+                                                        </span>
+                                                        <span class="finding-title">{f.title}</span>
+                                                        <span class="tag mono">{f.category}</span>
+                                                    </div>
+                                                    <span class="faint">"−"</span>
+                                                </button>
+                                                <div class="finding-body">
+                                                    <div>{f.detail}</div>
+                                                    {has_fix.then(|| view! {
+                                                        <div class="finding-fix">{f.fix_hint}</div>
+                                                    })}
+                                                </div>
+                                            </div>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            })
+                        }}
+                    }.into_any()
+                }}
+            </div>
         </div>
     }
 }

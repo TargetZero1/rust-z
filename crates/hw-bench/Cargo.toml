@@ -16,3 +16,4 @@ aes.workspace = true
 flate2.workspace = true
 rand_xoshiro.workspace = true
 rand_core.workspace = true
+serde.workspace = true

@@ -1,12 +1,12 @@
 use crate::components::icons::{
-    IconMoon, IconRefresh, IconShield, IconSidebarToggle, IconSun, LogoDie, NavIcon,
+    IconHud, IconMoon, IconRefresh, IconShield, IconSidebarToggle, IconSun, LogoDie, NavIcon,
 };
 use crate::state::{AppState, NavTab, UiTheme};
 use crate::tauri_api::{self, HealthSeverity, PrivilegeLevel};
 use crate::views::{
     battery_power::BatteryPowerView, benchmarks::BenchmarksView, cpu_board::CpuBoardView,
     graphics::GraphicsView, memory::MemoryView, overview::OverviewView, passport::PassportView,
-    storage::StorageView,
+    sensors::SensorsView, storage::StorageView,
 };
 use leptos::prelude::*;
 use std::time::Duration;
@@ -21,7 +21,7 @@ const SYSTEM_TABS: [NavTab; 6] = [
     NavTab::BatteryPower,
 ];
 
-const TOOL_TABS: [NavTab; 2] = [NavTab::Benchmarks, NavTab::Passport];
+const TOOL_TABS: [NavTab; 3] = [NavTab::Sensors, NavTab::Benchmarks, NavTab::Passport];
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -85,6 +85,25 @@ pub fn App() -> impl IntoView {
         });
     };
 
+    let on_toggle_hud = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            match tauri_api::toggle_mini_hud().await {
+                Ok(opened) => {
+                    state.mini_hud_open.set(opened);
+                    state.push_toast(
+                        if opened {
+                            "Mini HUD pinned (drag anywhere, always on top)."
+                        } else {
+                            "Mini HUD closed."
+                        },
+                        false,
+                    );
+                }
+                Err(e) => state.push_toast(format!("Mini HUD error: {e}"), true),
+            }
+        });
+    };
+
     let render_nav_button = move |tab: NavTab| {
         view! {
             <button
@@ -134,6 +153,15 @@ pub fn App() -> impl IntoView {
                 </div>
 
                 <div class="top-bar-right">
+                    <button
+                        class=move || if state.mini_hud_open.get() { "hud-toggle-btn active" } else { "hud-toggle-btn" }
+                        title="Pin always-on-top Mini Telemetry HUD"
+                        on:click=on_toggle_hud
+                    >
+                        <IconHud/>
+                        <span>"Mini HUD"</span>
+                    </button>
+
                     <div class="poll-group" title="Live update interval">
                         <button
                             class=move || if state.poll_ms.get() == 1000 { "poll-btn active" } else { "poll-btn" }
@@ -227,8 +255,9 @@ pub fn App() -> impl IntoView {
                         NavTab::Memory => view! { <MemoryView state=state/> }.into_any(),
                         NavTab::Graphics => view! { <GraphicsView state=state/> }.into_any(),
                         NavTab::Storage => view! { <StorageView state=state/> }.into_any(),
-                        NavTab::Benchmarks => view! { <BenchmarksView state=state/> }.into_any(),
                         NavTab::BatteryPower => view! { <BatteryPowerView state=state/> }.into_any(),
+                        NavTab::Sensors => view! { <SensorsView state=state/> }.into_any(),
+                        NavTab::Benchmarks => view! { <BenchmarksView state=state/> }.into_any(),
                         NavTab::Passport => view! { <PassportView state=state/> }.into_any(),
                     }}
                 </main>

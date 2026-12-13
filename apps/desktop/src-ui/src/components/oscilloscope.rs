@@ -1,6 +1,7 @@
 use crate::state::UiTheme;
 use leptos::prelude::*;
-use wasm_bindgen::JsCast;
+use std::collections::HashSet;
+use wasm_bindgen::{JsCast, JsValue};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraceSeries {
@@ -33,6 +34,40 @@ impl TraceSeries {
         let avg = sum / self.values.len() as f32;
         (cur, min, avg, max)
     }
+
+    fn scale_bounds(&self) -> (f32, f32, f64) {
+        let (_, dmin, _, dmax) = self.stats();
+        let mut vmin = self.fixed_min.unwrap_or(dmin);
+        let mut vmax = self.fixed_max.unwrap_or(dmax);
+        if (vmax - vmin).abs() < 1.0 {
+            vmin -= 2.0;
+            vmax += 2.0;
+        } else if self.fixed_max.is_none() {
+            let margin = (vmax - vmin) * 0.12;
+            vmax += margin;
+            vmin = (vmin - margin * 0.5).max(if dmin >= 0.0 { 0.0 } else { vmin - margin });
+        }
+        let span = (vmax - vmin).max(0.001) as f64;
+        (vmin, vmax, span)
+    }
+}
+
+fn format_trace_value(val: f32, unit: &str, has_data: bool) -> String {
+    if !has_data {
+        "—".to_string()
+    } else if unit == "MHz" || unit == "%" {
+        format!("{val:.0}{unit}")
+    } else {
+        format!("{val:.1}{unit}")
+    }
+}
+
+fn sample_index_for_ratio(len: usize, ratio: f64) -> usize {
+    if len <= 1 {
+        0
+    } else {
+        ((ratio.clamp(0.0, 1.0) * (len - 1) as f64).round() as usize).min(len - 1)
+    }
 }
 
 fn render_traces_on_canvas(
@@ -42,6 +77,7 @@ fn render_traces_on_canvas(
     height_px: f64,
     show_grid: bool,
     fill_area: bool,
+    hover_ratio: Option<f64>,
 ) {
     let dpr = web_sys::window()
         .map(|w| w.device_pixel_ratio())
@@ -108,23 +144,15 @@ fn render_traces_on_canvas(
         }
     }
 
+    let mut hover_markers: Vec<(f64, f64, String)> = Vec::new();
+    let max_samples = traces.iter().map(|t| t.values.len()).max().unwrap_or(0);
+
     // Draw each trace normalized to its own scale (multi-sensor oscilloscope)
     for trace in traces {
         if trace.values.is_empty() {
             continue;
         }
-        let (_, dmin, _, dmax) = trace.stats();
-        let mut vmin = trace.fixed_min.unwrap_or(dmin);
-        let mut vmax = trace.fixed_max.unwrap_or(dmax);
-        if (vmax - vmin).abs() < 1.0 {
-            vmin -= 2.0;
-            vmax += 2.0;
-        } else if trace.fixed_max.is_none() {
-            let margin = (vmax - vmin) * 0.12;
-            vmax += margin;
-            vmin = (vmin - margin * 0.5).max(if dmin >= 0.0 { 0.0 } else { vmin - margin });
-        }
-        let span = (vmax - vmin).max(0.001) as f64;
+        let (vmin, _vmax, span) = trace.scale_bounds();
 
         let n = trace.values.len();
         let step_x = if n <= 1 {
@@ -199,6 +227,77 @@ fn render_traces_on_canvas(
         );
         ctx.set_fill_style_str(&trace.color);
         ctx.fill();
+
+        // Record hover inspection coordinate for this trace
+        if show_grid && let Some(ratio) = hover_ratio {
+            let h_idx = sample_index_for_ratio(n, ratio);
+            let val = trace.values[h_idx];
+            let hx = if n == 1 {
+                pad_x + plot_w
+            } else {
+                pad_x + h_idx as f64 * step_x
+            };
+            let norm = ((val - vmin) as f64 / span).clamp(0.0, 1.0);
+            let hy = pad_y + plot_h * (1.0 - norm);
+            hover_markers.push((hx, hy, trace.color.clone()));
+        }
+    }
+
+    // Draw interactive vertical crosshair + glowing ring markers
+    if show_grid
+        && let Some(ratio) = hover_ratio
+        && max_samples > 0
+    {
+        let cross_x = if max_samples <= 1 {
+            pad_x + plot_w
+        } else {
+            let snap_idx = sample_index_for_ratio(max_samples, ratio);
+            pad_x + snap_idx as f64 * (plot_w / (max_samples - 1) as f64)
+        };
+
+        ctx.save();
+        let dash = js_sys::Array::of2(&JsValue::from_f64(3.0), &JsValue::from_f64(3.0));
+        let _ = ctx.set_line_dash(&dash);
+        let cross_color = match theme {
+            UiTheme::Obsidian => "rgba(255, 255, 255, 0.34)",
+            UiTheme::Lab => "rgba(18, 22, 32, 0.32)",
+        };
+        ctx.set_stroke_style_str(cross_color);
+        ctx.set_line_width(1.0);
+        ctx.begin_path();
+        let snapped_x = cross_x.floor() + 0.5;
+        ctx.move_to(snapped_x, pad_y);
+        ctx.line_to(snapped_x, pad_y + plot_h);
+        ctx.stroke();
+        ctx.restore();
+
+        let core_bg = match theme {
+            UiTheme::Obsidian => "#0b0c10",
+            UiTheme::Lab => "#f6f7fa",
+        };
+
+        for (hx, hy, color) in hover_markers {
+            // Soft outer glow halo
+            ctx.begin_path();
+            let _ = ctx.arc(hx, hy, 8.0, 0.0, std::f64::consts::TAU);
+            ctx.set_fill_style_str(&with_alpha(&color, 0.24));
+            ctx.fill();
+
+            // Crisp glowing ring
+            ctx.begin_path();
+            let _ = ctx.arc(hx, hy, 4.5, 0.0, std::f64::consts::TAU);
+            ctx.set_fill_style_str(core_bg);
+            ctx.fill();
+            ctx.set_stroke_style_str(&color);
+            ctx.set_line_width(2.0);
+            ctx.stroke();
+
+            // Center pinpoint dot
+            ctx.begin_path();
+            let _ = ctx.arc(hx, hy, 1.6, 0.0, std::f64::consts::TAU);
+            ctx.set_fill_style_str(&color);
+            ctx.fill();
+        }
     }
 }
 
@@ -216,63 +315,174 @@ fn with_alpha(hex: &str, alpha: f32) -> String {
     format!("rgba(34, 211, 238, {alpha:.2})")
 }
 
-/// Multi-trace precision instrument oscilloscope backed by HTML5 `<canvas>` with live CUR/MIN/AVG/MAX legend.
+/// Multi-trace precision instrument oscilloscope backed by HTML5 `<canvas>` with interactive
+/// hover crosshair inspection, clickable trace isolation, and live CUR/MIN/AVG/MAX legend.
 #[component]
 pub fn OscilloscopeCanvas(
     traces: Signal<Vec<TraceSeries>>,
     theme: RwSignal<UiTheme>,
     #[prop(default = 190)] height_px: u32,
     #[prop(default = true)] show_legend: bool,
+    #[prop(optional)] on_reset: Option<Callback<()>>,
 ) -> impl IntoView {
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
+    let hover_ratio = RwSignal::new(None::<f64>);
+    let hidden_labels = RwSignal::new(HashSet::<String>::new());
 
     Effect::new(move |_| {
         let data = traces.get();
         let current_theme = theme.get();
+        let hover = hover_ratio.get();
+        let hidden = hidden_labels.get();
         if let Some(canvas) = canvas_ref.get() {
-            let fill = data.len() <= 2;
-            render_traces_on_canvas(&canvas, &data, current_theme, height_px as f64, true, fill);
+            let visible: Vec<TraceSeries> = data
+                .into_iter()
+                .filter(|t| !hidden.contains(&t.label))
+                .collect();
+            let fill = visible.len() <= 2;
+            render_traces_on_canvas(
+                &canvas,
+                &visible,
+                current_theme,
+                height_px as f64,
+                true,
+                fill,
+                hover,
+            );
         }
     });
 
+    let on_pointer_move = move |ev: web_sys::PointerEvent| {
+        if let Some(canvas) = canvas_ref.get() {
+            let rect = canvas.get_bounding_client_rect();
+            let pad_x = 8.0;
+            let plot_w = (rect.width() - pad_x * 2.0).max(1.0);
+            let rel_x = ev.client_x() as f64 - rect.left() - pad_x;
+            hover_ratio.set(Some((rel_x / plot_w).clamp(0.0, 1.0)));
+        }
+    };
+
+    let on_pointer_leave = move |_ev: web_sys::PointerEvent| {
+        hover_ratio.set(None);
+    };
+
+    let on_dblclick = move |_| {
+        if let Some(cb) = on_reset {
+            cb.run(());
+        }
+    };
+
     view! {
         <div class="scope-wrap">
-            <div class="scope-canvas-box" style=format!("height: {height_px}px;")>
+            <div
+                class="scope-canvas-box"
+                style=format!("height: {height_px}px; position: relative;")
+                on:pointermove=on_pointer_move
+                on:pointerleave=on_pointer_leave
+                on:dblclick=on_dblclick
+            >
                 <canvas node_ref=canvas_ref class="scope-canvas"></canvas>
+                {move || {
+                    let ratio = hover_ratio.get()?;
+                    let hidden = hidden_labels.get();
+                    let visible: Vec<TraceSeries> = traces
+                        .get()
+                        .into_iter()
+                        .filter(|t| !hidden.contains(&t.label) && !t.values.is_empty())
+                        .collect();
+                    let max_n = visible.iter().map(|t| t.values.len()).max().unwrap_or(0);
+                    if max_n == 0 {
+                        return None;
+                    }
+                    let snap_idx = sample_index_for_ratio(max_n, ratio);
+                    let age_secs = (max_n - 1).saturating_sub(snap_idx);
+                    let pos_style = if ratio > 0.55 {
+                        "left: 10px; right: auto;"
+                    } else {
+                        "right: 10px; left: auto;"
+                    };
+                    let entries = visible
+                        .into_iter()
+                        .map(|t| {
+                            let idx = sample_index_for_ratio(t.values.len(), ratio);
+                            let val = t.values[idx];
+                            let formatted = format_trace_value(val, &t.unit, true);
+                            view! {
+                                <span class="scope-tooltip-item">
+                                    <span class="legend-dot" style=format!("background: {};", t.color)></span>
+                                    <span class="scope-tooltip-lbl">{t.label}</span>
+                                    <span class="scope-tooltip-val">{formatted}</span>
+                                </span>
+                            }
+                        })
+                        .collect_view();
+
+                    Some(view! {
+                        <div class="scope-tooltip mono" style=pos_style>
+                            <span class="scope-tooltip-age">{format!("-{age_secs}s")}</span>
+                            {entries}
+                        </div>
+                    })
+                }}
             </div>
             <Show when=move || show_legend>
                 <div class="scope-legend-table">
                     <div class="scope-legend-head">
-                        <span>"SENSOR"</span>
+                        <span style="display: inline-flex; align-items: center; gap: 8px;">
+                            "SENSOR"
+                            {move || on_reset.map(|cb| view! {
+                                <button
+                                    class="btn-link scope-reset-btn"
+                                    title="Reset history & min/max peaks"
+                                    on:click=move |_| cb.run(())
+                                >
+                                    "Reset"
+                                </button>
+                            })}
+                        </span>
                         <span class="num-col">"CUR"</span>
                         <span class="num-col">"MIN"</span>
                         <span class="num-col">"AVG"</span>
                         <span class="num-col">"MAX"</span>
                     </div>
                     {move || {
+                        let hidden = hidden_labels.get();
                         traces.get().into_iter().map(|t| {
                             let (cur, min, avg, max) = t.stats();
                             let has_data = !t.values.is_empty();
-                            let unit = t.unit.clone();
-                            let fmt = |v: f32| {
-                                if !has_data {
-                                    "—".to_string()
-                                } else if unit == "MHz" || unit == "%" {
-                                    format!("{v:.0}{unit}")
-                                } else {
-                                    format!("{v:.1}{unit}")
-                                }
+                            let is_hidden = hidden.contains(&t.label);
+                            let label_for_click = t.label.clone();
+                            let row_class = if is_hidden {
+                                "scope-legend-row muted"
+                            } else {
+                                "scope-legend-row"
+                            };
+                            let dot_style = if is_hidden {
+                                format!("background: {}; opacity: 0.3;", t.color)
+                            } else {
+                                format!("background: {};", t.color)
                             };
                             view! {
-                                <div class="scope-legend-row">
+                                <div
+                                    class=row_class
+                                    style="cursor: pointer;"
+                                    title="Click to toggle trace visibility"
+                                    on:click=move |_| {
+                                        hidden_labels.update(|set| {
+                                            if !set.remove(&label_for_click) {
+                                                set.insert(label_for_click.clone());
+                                            }
+                                        });
+                                    }
+                                >
                                     <span class="scope-legend-name">
-                                        <span class="legend-dot" style=format!("background: {};", t.color)></span>
+                                        <span class="legend-dot" style=dot_style></span>
                                         {t.label}
                                     </span>
-                                    <span class="metric-value num-col">{fmt(cur)}</span>
-                                    <span class="metric-value num-col muted">{fmt(min)}</span>
-                                    <span class="metric-value num-col muted">{fmt(avg)}</span>
-                                    <span class="metric-value num-col">{fmt(max)}</span>
+                                    <span class="metric-value num-col">{format_trace_value(cur, &t.unit, has_data)}</span>
+                                    <span class="metric-value num-col muted">{format_trace_value(min, &t.unit, has_data)}</span>
+                                    <span class="metric-value num-col muted">{format_trace_value(avg, &t.unit, has_data)}</span>
+                                    <span class="metric-value num-col">{format_trace_value(max, &t.unit, has_data)}</span>
                                 </div>
                             }
                         }).collect_view()
@@ -314,6 +524,7 @@ pub fn SparklineCanvas(
                 height_px as f64,
                 false,
                 true,
+                None,
             );
         }
     });

@@ -81,6 +81,12 @@ pub fn NavIcon(tab: NavTab) -> impl IntoView {
             </svg>
         }
         .into_any(),
+        NavTab::Sensors => view! {
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="2 12 6 12 9 4 14 20 17 12 22 12"/>
+            </svg>
+        }
+        .into_any(),
         NavTab::Benchmarks => view! {
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 14l4-4"/>
@@ -156,6 +162,16 @@ pub fn IconDownload() -> impl IntoView {
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
+        </svg>
+    }
+}
+
+#[component]
+pub fn IconHud() -> impl IntoView {
+    view! {
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="5" width="20" height="14" rx="2"/>
+            <rect x="11" y="9" width="8" height="5" rx="1"/>
         </svg>
     }
 }
