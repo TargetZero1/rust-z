@@ -13,6 +13,7 @@ pub struct GlbMaterial {
     pub normal_image_idx: Option<usize>,
     pub normal_scale: f32,
     pub orm_image_idx: Option<usize>,
+    pub emissive_image_idx: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -178,6 +179,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, String> {
         let orm_image_idx = tex_source(&pbr["metallicRoughnessTexture"]);
         let normal_image_idx = tex_source(&mat_j["normalTexture"]);
         let normal_scale = mat_j["normalTexture"]["scale"].as_f64().unwrap_or(1.0) as f32;
+        let emissive_image_idx = tex_source(&mat_j["emissiveTexture"]);
 
         materials.push(GlbMaterial {
             base_color,
@@ -188,6 +190,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, String> {
             normal_image_idx,
             normal_scale,
             orm_image_idx,
+            emissive_image_idx,
         });
     }
 

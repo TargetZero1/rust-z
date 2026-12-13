@@ -37,10 +37,10 @@ impl HardwareModel {
     pub fn callout_anchors(self) -> Option<[[f32; 3]; 4]> {
         match self {
             Self::RigOverview => Some([
-                [-0.50, 0.40, 0.46],  // GPU
-                [-0.08, 0.24, -0.22], // CPU cooler block
-                [0.66, 0.28, -0.18],  // DDR5 RAM
-                [0.50, 0.04, 0.72],   // M.2 NVMe
+                [-0.48, 0.56, 0.44],  // GPU top spine
+                [-0.08, 0.24, -0.20], // CPU AIO OLED cap
+                [0.66, 0.24, -0.18],  // DDR5 RAM bank
+                [0.50, -0.01, 0.74],  // M.2 NVMe SSD
             ]),
             _ => None,
         }
