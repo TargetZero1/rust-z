@@ -32,7 +32,7 @@ jobs:
           $czip = "$env:TEMP\cargo-tauri.zip"
           Invoke-WebRequest "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/cargo-tauri-x86_64-pc-windows-msvc.zip" -OutFile $czip
           Expand-Archive $czip "$env:USERPROFILE\.cargo\bin" -Force
-      - name: Build Rust-Z CLI + MCP Server
+      - name: Build Rust-Z CLI + TUI + 14-Tool MCP Server
         shell: pwsh
         env:
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/rust-z"
@@ -43,15 +43,35 @@ jobs:
         env:
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/rust-z"
         run: cargo tauri build
-      - name: Package release assets
+      - name: Package release assets & SHA256SUMS
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path assets | Out-Null
-          Copy-Item "target\release\rustz.exe" "assets\rustz-cli-x86_64-pc-windows-msvc.exe"
-          Copy-Item "target\release\rustz-desktop.exe" "assets\Rust-Z-Portable.exe"
           Copy-Item "target\release\bundle\nsis\*.exe" assets\
           Copy-Item "target\release\bundle\msi\*.msi" assets\
+          Copy-Item "target\release\rustz-desktop.exe" "assets\Rust-Z-Portable.exe"
+          Copy-Item "target\release\rustz.exe" "assets\rustz.exe"
+          Push-Location assets
+          $lines = Get-ChildItem -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.Name -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          Set-Content -Path "SHA256SUMS.txt" -Value $lines -Encoding ascii
+          Pop-Location
+      - name: Extract notes from CHANGELOG.md
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          version="${tag#v}"
+          awk -v v="## $version" '$0==v{on=1;next} /^## /{on=0} on' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "Rust-Z ${tag}" > notes.md
+          fi
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          body_path: notes.md
           files: assets/*
