@@ -1,4 +1,5 @@
-use crate::components::hardware_stage::{HardwareHeroStage, StageEffect, StudioArcGauge};
+use crate::components::hardware_meshes::HardwareModel;
+use crate::components::hardware_stage::{HardwareHeroStage, StudioArcGauge};
 use crate::state::AppState;
 use crate::tauri_api::{format_mb_gb, mask_serial};
 use leptos::prelude::*;
@@ -60,12 +61,9 @@ pub fn MemoryView(state: AppState) -> impl IntoView {
                         </div>
                     })}
 
-                    // Concept B Open-Canvas 3D DDR5 RAM Hero + HUD
                     <div class="cockpit-hero">
                         <HardwareHeroStage
-                            image_src="assets/hero-ram.webp"
-                            alt="3D DDR5 Memory Modules"
-                            effect=StageEffect::Memory
+                            model=HardwareModel::Memory
                             activity=mem_activity
                         />
 

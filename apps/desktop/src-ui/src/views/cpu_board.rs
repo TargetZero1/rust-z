@@ -1,4 +1,5 @@
-use crate::components::hardware_stage::{HardwareHeroStage, StageEffect, StudioArcGauge};
+use crate::components::hardware_meshes::HardwareModel;
+use crate::components::hardware_stage::{HardwareHeroStage, StudioArcGauge};
 use crate::state::AppState;
 use crate::tauri_api::{CoreKind, format_ghz, format_kb_human};
 use leptos::prelude::*;
@@ -22,7 +23,6 @@ pub fn CpuBoardView(state: AppState) -> impl IntoView {
         <div class="page">
             <div class="page-header">
                 <h1 class="page-title">"CPU & Board"</h1>
-                <span class="page-breadcrumb mono">"Processor // Silicon & Platform"</span>
             </div>
 
             {move || {
@@ -45,12 +45,9 @@ pub fn CpuBoardView(state: AppState) -> impl IntoView {
                 };
 
                 view! {
-                    // Concept B Open-Canvas 3D Silicon Hero + HUD
                     <div class="cockpit-hero">
                         <HardwareHeroStage
-                            image_src="assets/hero-cpu.webp"
-                            alt="3D Exposed Silicon CPU Processor"
-                            effect=StageEffect::Cpu
+                            model=HardwareModel::Cpu
                             activity=cpu_activity
                         />
 

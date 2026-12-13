@@ -1,4 +1,5 @@
-use crate::components::hardware_stage::{HardwareHeroStage, StageEffect, StudioArcGauge};
+use crate::components::hardware_meshes::HardwareModel;
+use crate::components::hardware_stage::{HardwareHeroStage, StudioArcGauge};
 use crate::state::AppState;
 use crate::tauri_api::{
     self, SmartAccess, format_capacity_bytes, format_tb_from_gb, mask_serial, score_color,
@@ -103,12 +104,9 @@ pub fn StorageView(state: AppState) -> impl IntoView {
                         </div>
                     })}
 
-                    // Concept B Open-Canvas 3D M.2 NVMe Hero + HUD
                     <div class="cockpit-hero">
                         <HardwareHeroStage
-                            image_src="assets/hero-nvme.webp"
-                            alt="3D M.2 NVMe Solid-State Drive"
-                            effect=StageEffect::Storage
+                            model=HardwareModel::Storage
                             activity=ssd_activity
                         />
 

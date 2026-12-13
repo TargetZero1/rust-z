@@ -177,10 +177,7 @@ pub fn PassportView(state: AppState) -> impl IntoView {
             <div class="passport-grid">
                 <div class="panel passport-controls">
                     <div class="panel-head">
-                        <h2 class="panel-title">
-                            <span class="panel-index mono">"01"</span>
-                            "Configuration"
-                        </h2>
+                        <h2 class="panel-title">"Configuration"</h2>
                     </div>
 
                     <div class="field-group">
@@ -312,10 +309,7 @@ pub fn PassportView(state: AppState) -> impl IntoView {
 
                 <div class="panel passport-stage">
                     <div class="panel-head">
-                        <h2 class="panel-title">
-                            <span class="panel-index mono">"02"</span>
-                            "Live 1:1 Vector Preview"
-                        </h2>
+                        <h2 class="panel-title">"Preview"</h2>
                     </div>
 
                     {move || preview_err.get().map(|err| view! {

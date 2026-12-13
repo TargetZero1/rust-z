@@ -1,3 +1,4 @@
+use crate::components::hardware_meshes::{HardwareModel, build_scene};
 use crate::state::NavTab;
 use leptos::prelude::*;
 use std::cell::RefCell;
@@ -6,60 +7,416 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
+use web_sys::{WebGl2RenderingContext as Gl, WebGlProgram, WebGlShader};
 
 type RafSlot = Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StageEffect {
-    Cpu,
-    Gpu,
-    Memory,
-    Storage,
-    Battery,
+const VERT_SRC: &str = r#"#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_norm;
+layout(location = 2) in vec3 a_col;
+layout(location = 3) in vec3 a_mat; // x=metallic, y=roughness, z=emissive
+
+uniform mat4 u_mvp;
+uniform mat4 u_model;
+
+out vec3 v_world_pos;
+out vec3 v_normal;
+out vec3 v_col;
+out vec3 v_mat;
+
+void main() {
+    vec4 wp = u_model * vec4(a_pos, 1.0);
+    v_world_pos = wp.xyz;
+    v_normal = normalize(mat3(u_model) * a_norm);
+    v_col = a_col;
+    v_mat = a_mat;
+    gl_Position = u_mvp * vec4(a_pos, 1.0);
+}
+"#;
+
+const FRAG_SRC: &str = r#"#version 300 es
+precision highp float;
+
+in vec3 v_world_pos;
+in vec3 v_normal;
+in vec3 v_col;
+in vec3 v_mat;
+
+uniform vec3 u_cam_pos;
+uniform float u_pulse;
+
+out vec4 frag_color;
+
+const float PI = 3.14159265359;
+
+float dist_ggx(vec3 N, vec3 H, float roughness) {
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float ndh = max(dot(N, H), 0.0);
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 0.0001);
 }
 
-/// Real-time 60fps animated 3D Hardware Hero Stage (Concept B):
-/// Floats a photorealistic dark-studio 3D WebP render seamlessly on #0B0C10,
-/// layered with live rotating precision reticle rings and flowing thermal/airflow
-/// energy streams driven by real hardware telemetry.
+float geom_smith(float ndv, float ndl, float r) {
+    float k = ((r + 1.0) * (r + 1.0)) * 0.125;
+    float gv = ndv / (ndv * (1.0 - k) + k);
+    float gl = ndl / (ndl * (1.0 - k) + k);
+    return gv * gl;
+}
+
+vec3 fresnel_schlick(float cos_theta, vec3 F0) {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cos_theta, 0.0, 1.0), 5.0);
+}
+
+vec3 eval_light(vec3 L, vec3 radiance, vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, vec3 F0) {
+    vec3 H = normalize(V + L);
+    float ndl = max(dot(N, L), 0.0);
+    float ndv = max(dot(N, V), 0.001);
+    float NDF = dist_ggx(N, H, roughness);
+    float G = geom_smith(ndv, ndl, roughness);
+    vec3 F = fresnel_schlick(max(dot(H, V), 0.0), F0);
+
+    vec3 spec = (NDF * G * F) / max(4.0 * ndv * ndl, 0.001);
+    vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+    return (kD * albedo / PI + spec) * radiance * ndl;
+}
+
+void main() {
+    vec3 N = normalize(v_normal);
+    if (!gl_FrontFacing) N = -N;
+    vec3 V = normalize(u_cam_pos - v_world_pos);
+
+    // Subtle procedural brushed-aluminum grain on metallic surfaces
+    float brush = sin(v_world_pos.x * 160.0 + v_world_pos.z * 24.0) * 0.025;
+    vec3 albedo = clamp(v_col + vec3(brush * v_mat.x), 0.0, 1.0);
+    float metallic = v_mat.x;
+    float roughness = clamp(v_mat.y + brush * 0.15, 0.08, 0.95);
+    float emissive = v_mat.z;
+
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+
+    // 3-point dark photo studio lighting
+    vec3 Lo = vec3(0.0);
+    Lo += eval_light(normalize(vec3(-2.6, 4.2, 3.4)), vec3(3.1, 3.2, 3.45), N, V, albedo, metallic, roughness, F0);
+    Lo += eval_light(normalize(vec3(3.8, 2.0, -2.5)), vec3(2.8, 1.25, 0.62), N, V, albedo, metallic, roughness, F0);
+    Lo += eval_light(normalize(vec3(-3.0, -1.6, -2.2)), vec3(0.75, 1.05, 1.45), N, V, albedo, metallic, roughness, F0);
+
+    // Studio softbox environment reflection
+    vec3 R = reflect(-V, N);
+    float sky = smoothstep(-0.25, 0.85, R.y);
+    vec3 env_col = mix(vec3(0.05, 0.055, 0.075), vec3(0.28, 0.31, 0.38), sky);
+    float rim_band = pow(clamp(1.0 - abs(R.y), 0.0, 1.0), 6.0);
+    env_col += vec3(0.32, 0.16, 0.09) * rim_band * 0.65;
+
+    float ndv = max(dot(N, V), 0.0);
+    vec3 F_env = fresnel_schlick(ndv, F0);
+    vec3 ambient = (1.0 - metallic) * albedo * mix(vec3(0.07), vec3(0.18), N.y * 0.5 + 0.5)
+                 + F_env * env_col * (1.15 - roughness * 0.75);
+
+    vec3 color = ambient + Lo;
+
+    // Live breathing emissive glow (copper LEDs, silicon core tiles, battery strip)
+    if (emissive > 0.01) {
+        color += albedo * emissive * (1.35 + u_pulse * 0.85);
+    }
+
+    // ACES Filmic tone mapping + sRGB gamma
+    color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);
+    color = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
+    frag_color = vec4(color, 1.0);
+}
+"#;
+
+#[derive(Clone, Copy)]
+struct OrbitState {
+    yaw: f32,
+    pitch: f32,
+    dist: f32,
+    target_yaw: f32,
+    target_pitch: f32,
+    target_dist: f32,
+    default_yaw: f32,
+    default_pitch: f32,
+    default_dist: f32,
+    dragging: bool,
+    last_x: f64,
+    last_y: f64,
+    user_interacted: bool,
+}
+
+impl OrbitState {
+    fn new(yaw: f32, pitch: f32, dist: f32) -> Self {
+        Self {
+            yaw,
+            pitch,
+            dist,
+            target_yaw: yaw,
+            target_pitch: pitch,
+            target_dist: dist,
+            default_yaw: yaw,
+            default_pitch: pitch,
+            default_dist: dist,
+            dragging: false,
+            last_x: 0.0,
+            last_y: 0.0,
+            user_interacted: false,
+        }
+    }
+}
+
+fn compile_shader(gl: &Gl, kind: u32, src: &str) -> Result<WebGlShader, String> {
+    let sh = gl.create_shader(kind).ok_or("create_shader failed")?;
+    gl.shader_source(&sh, src);
+    gl.compile_shader(&sh);
+    if gl
+        .get_shader_parameter(&sh, Gl::COMPILE_STATUS)
+        .as_bool()
+        .unwrap_or(false)
+    {
+        Ok(sh)
+    } else {
+        Err(gl.get_shader_info_log(&sh).unwrap_or_default())
+    }
+}
+
+fn link_program(gl: &Gl) -> Result<WebGlProgram, String> {
+    let vs = compile_shader(gl, Gl::VERTEX_SHADER, VERT_SRC)?;
+    let fs = compile_shader(gl, Gl::FRAGMENT_SHADER, FRAG_SRC)?;
+    let prog = gl.create_program().ok_or("create_program failed")?;
+    gl.attach_shader(&prog, &vs);
+    gl.attach_shader(&prog, &fs);
+    gl.link_program(&prog);
+    if gl
+        .get_program_parameter(&prog, Gl::LINK_STATUS)
+        .as_bool()
+        .unwrap_or(false)
+    {
+        Ok(prog)
+    } else {
+        Err(gl.get_program_info_log(&prog).unwrap_or_default())
+    }
+}
+
+fn upload_mesh(
+    gl: &Gl,
+    data: &[f32],
+) -> Option<(web_sys::WebGlVertexArrayObject, web_sys::WebGlBuffer, i32)> {
+    let vao = gl.create_vertex_array()?;
+    gl.bind_vertex_array(Some(&vao));
+    let vbo = gl.create_buffer()?;
+    gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
+    let view = js_sys::Float32Array::from(data);
+    gl.buffer_data_with_array_buffer_view(Gl::ARRAY_BUFFER, &view, Gl::STATIC_DRAW);
+
+    let stride = 12 * 4;
+    gl.enable_vertex_attrib_array(0);
+    gl.vertex_attrib_pointer_with_i32(0, 3, Gl::FLOAT, false, stride, 0);
+    gl.enable_vertex_attrib_array(1);
+    gl.vertex_attrib_pointer_with_i32(1, 3, Gl::FLOAT, false, stride, 3 * 4);
+    gl.enable_vertex_attrib_array(2);
+    gl.vertex_attrib_pointer_with_i32(2, 3, Gl::FLOAT, false, stride, 6 * 4);
+    gl.enable_vertex_attrib_array(3);
+    gl.vertex_attrib_pointer_with_i32(3, 3, Gl::FLOAT, false, stride, 9 * 4);
+
+    gl.bind_vertex_array(None);
+    Some((vao, vbo, (data.len() / 12) as i32))
+}
+
+// Column-major 4x4 matrix math
+fn mat4_identity() -> [f32; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn mat4_mul(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let mut out = [0.0f32; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            out[c * 4 + r] = a[r] * b[c * 4]
+                + a[4 + r] * b[c * 4 + 1]
+                + a[8 + r] * b[c * 4 + 2]
+                + a[12 + r] * b[c * 4 + 3];
+        }
+    }
+    out
+}
+
+fn mat4_perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
+    let f = 1.0 / (fov_y * 0.5).tan();
+    let nf = 1.0 / (near - far);
+    [
+        f / aspect,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        f,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        (far + near) * nf,
+        -1.0,
+        0.0,
+        0.0,
+        (2.0 * far * near) * nf,
+        0.0,
+    ]
+}
+
+fn mat4_look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [f32; 16] {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let norm = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+        [v[0] / l, v[1] / l, v[2] / l]
+    };
+
+    let f = norm(sub(target, eye));
+    let s = norm(cross(f, up));
+    let u = cross(s, f);
+    [
+        s[0],
+        u[0],
+        -f[0],
+        0.0,
+        s[1],
+        u[1],
+        -f[1],
+        0.0,
+        s[2],
+        u[2],
+        -f[2],
+        0.0,
+        -dot(s, eye),
+        -dot(u, eye),
+        dot(f, eye),
+        1.0,
+    ]
+}
+
+fn mat4_translate(t: [f32; 3]) -> [f32; 16] {
+    let mut m = mat4_identity();
+    m[12] = t[0];
+    m[13] = t[1];
+    m[14] = t[2];
+    m
+}
+
+fn mat4_rot_z(a: f32) -> [f32; 16] {
+    let (s, c) = a.sin_cos();
+    [
+        c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn project_to_svg(mvp: [f32; 16], p: [f32; 3]) -> (f32, f32) {
+    let x = mvp[0] * p[0] + mvp[4] * p[1] + mvp[8] * p[2] + mvp[12];
+    let y = mvp[1] * p[0] + mvp[5] * p[1] + mvp[9] * p[2] + mvp[13];
+    let w = (mvp[3] * p[0] + mvp[7] * p[1] + mvp[11] * p[2] + mvp[15]).max(0.001);
+    let nx = (x / w) * 0.5 + 0.5;
+    let ny = 0.5 - (y / w) * 0.5;
+    (
+        (nx * 1000.0).clamp(40.0, 960.0),
+        (ny * 562.0).clamp(30.0, 532.0),
+    )
+}
+
+/// Interactive 3D WebGL2 PBR Hardware Viewport:
+/// Drag to freely orbit 360°, scroll wheel to zoom in/out, double-click to reset.
 #[component]
-pub fn HardwareHeroStage(
-    image_src: &'static str,
-    alt: &'static str,
-    effect: StageEffect,
-    /// Dynamic 0.0..=1.0 intensity signal (e.g. CPU load, GPU temp/load, RAM %, SSD wear, battery flow)
+pub fn InteractiveHardware3D(
+    model: HardwareModel,
     activity: Signal<f32>,
-    /// Optional boost toggle (e.g. GPU Render Test active)
-    #[prop(optional)]
-    boost: Option<Signal<bool>>,
+    #[prop(optional)] boost: Option<Signal<bool>>,
+    #[prop(optional)] projected_anchors: Option<RwSignal<[(f32, f32); 4]>>,
 ) -> impl IntoView {
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
+    let scene = build_scene(model);
+    let orbit = Rc::new(RefCell::new(OrbitState::new(
+        scene.default_yaw,
+        scene.default_pitch,
+        scene.default_dist,
+    )));
+    let is_dragging = RwSignal::new(false);
 
+    // Keep scene data in RefCell for Effect init
+    let scene_holder = Rc::new(RefCell::new(Some(scene)));
+
+    let orbit_loop = orbit.clone();
+    let scene_init = scene_holder.clone();
     Effect::new(move |_| {
         let Some(canvas) = canvas_ref.get() else {
             return;
         };
-        let Ok(Some(ctx_val)) = canvas.get_context("2d") else {
+        let Some(scene_data) = scene_init.borrow_mut().take() else {
             return;
         };
-        let Ok(ctx) = ctx_val.dyn_into::<web_sys::CanvasRenderingContext2d>() else {
+        let Ok(Some(ctx_obj)) = canvas.get_context("webgl2") else {
+            return;
+        };
+        let Ok(gl) = ctx_obj.dyn_into::<Gl>() else {
+            return;
+        };
+        let Ok(program) = link_program(&gl) else {
             return;
         };
 
+        let Some((body_vao, body_vbo, body_count)) = upload_mesh(&gl, &scene_data.body.data) else {
+            return;
+        };
+
+        let mut fan_vaos: Vec<(
+            [f32; 3],
+            web_sys::WebGlVertexArrayObject,
+            web_sys::WebGlBuffer,
+            i32,
+        )> = Vec::new();
+        for (pos, mesh) in scene_data.fans {
+            if let Some((vao, vbo, count)) = upload_mesh(&gl, &mesh.data) {
+                fan_vaos.push((pos, vao, vbo, count));
+            }
+        }
+
+        let u_mvp = gl.get_uniform_location(&program, "u_mvp");
+        let u_model = gl.get_uniform_location(&program, "u_model");
+        let u_cam = gl.get_uniform_location(&program, "u_cam_pos");
+        let u_pulse = gl.get_uniform_location(&program, "u_pulse");
+
         let alive = Arc::new(AtomicBool::new(true));
-        let alive_drop = alive.clone();
+        let alive_cleanup = alive.clone();
         on_cleanup(move || {
-            alive_drop.store(false, Ordering::Relaxed);
+            alive_cleanup.store(false, Ordering::Relaxed);
         });
 
         let slot: RafSlot = Rc::new(RefCell::new(None));
         let slot_clone = slot.clone();
-        let phase_acc = Rc::new(RefCell::new(0.0f64));
+        let fan_angle = Rc::new(RefCell::new(0.0f32));
         let last_ts = Rc::new(RefCell::new(0.0f64));
+        let anchors_3d = scene_data.callout_anchors;
+        let orbit_ref = orbit_loop.clone();
 
-        let alive_loop = alive.clone();
+        let alive_frame = alive.clone();
         *slot.borrow_mut() = Some(Closure::new(move |ts: f64| {
-            if !alive_loop.load(Ordering::Relaxed) {
+            if !alive_frame.load(Ordering::Relaxed) {
+                gl.delete_vertex_array(Some(&body_vao));
+                gl.delete_buffer(Some(&body_vbo));
+                for (_, vao, vbo, _) in &fan_vaos {
+                    gl.delete_vertex_array(Some(vao));
+                    gl.delete_buffer(Some(vbo));
+                }
+                gl.delete_program(Some(&program));
                 *slot_clone.borrow_mut() = None;
                 return;
             }
@@ -68,15 +425,28 @@ pub fn HardwareHeroStage(
             let dt = if prev == 0.0 {
                 0.016
             } else {
-                ((ts - prev) / 1000.0).clamp(0.004, 0.05)
+                ((ts - prev) / 1000.0).clamp(0.004, 0.05) as f32
             };
             *last_ts.borrow_mut() = ts;
 
-            let act = activity.get_untracked().clamp(0.08, 1.0) as f64;
+            let act = activity.get_untracked().clamp(0.1, 1.0);
             let is_boost = boost.map(|b| b.get_untracked()).unwrap_or(false);
-            let speed_mult = if is_boost { 2.8 } else { 0.65 + act * 1.45 };
-            *phase_acc.borrow_mut() += dt * speed_mult;
-            let t = *phase_acc.borrow();
+            let fan_speed = if is_boost { 18.0 } else { 3.2 + act * 5.8 };
+            *fan_angle.borrow_mut() += dt * fan_speed;
+            let fa = *fan_angle.borrow();
+
+            // Smooth spring-damped orbit + gentle idle turntable motion
+            let (yaw, pitch, dist) = {
+                let mut o = orbit_ref.borrow_mut();
+                if !o.dragging && !o.user_interacted {
+                    o.target_yaw = o.default_yaw + ((ts * 0.00045) as f32).sin() * 0.16;
+                }
+                let lerp = (dt * 9.5).min(1.0);
+                o.yaw += (o.target_yaw - o.yaw) * lerp;
+                o.pitch += (o.target_pitch - o.pitch) * lerp;
+                o.dist += (o.target_dist - o.dist) * lerp;
+                (o.yaw, o.pitch, o.dist)
+            };
 
             let dpr = web_sys::window()
                 .map(|w| w.device_pixel_ratio())
@@ -86,12 +456,12 @@ pub fn HardwareHeroStage(
             let cw = if rect.width() > 40.0 {
                 rect.width()
             } else {
-                520.0
+                640.0
             };
             let ch = if rect.height() > 40.0 {
                 rect.height()
             } else {
-                292.0
+                360.0
             };
             let tw = (cw * dpr).round() as u32;
             let th = (ch * dpr).round() as u32;
@@ -102,199 +472,60 @@ pub fn HardwareHeroStage(
                 canvas.set_height(th);
             }
 
-            let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-            ctx.clear_rect(0.0, 0.0, cw, ch);
+            gl.viewport(0, 0, tw as i32, th as i32);
+            gl.clear_color(0.043, 0.047, 0.063, 1.0); // exact #0B0C10
+            gl.clear(Gl::COLOR_BUFFER_BIT | Gl::DEPTH_BUFFER_BIT);
+            gl.enable(Gl::DEPTH_TEST);
+            gl.depth_func(Gl::LEQUAL);
 
-            let cx = cw * 0.5;
-            let cy = ch * 0.5;
-            let r_outer = ch.min(cw) * 0.45;
+            let aspect = (cw / ch.max(1.0)) as f32;
+            let proj = mat4_perspective(36.0f32.to_radians(), aspect, 0.1, 40.0);
+            let cam_pos = [
+                dist * pitch.cos() * yaw.sin(),
+                dist * pitch.sin(),
+                dist * pitch.cos() * yaw.cos(),
+            ];
+            let view = mat4_look_at(cam_pos, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            let vp = mat4_mul(proj, view);
 
-            // 1. Subtle machined concentric reticle ring + rotating precision ticks (Concept B signature)
-            ctx.save();
-            ctx.begin_path();
-            ctx.set_stroke_style_str("rgba(255, 255, 255, 0.07)");
-            ctx.set_line_width(1.0);
-            let _ = ctx.arc(cx, cy, r_outer, 0.0, std::f64::consts::TAU);
-            ctx.stroke();
+            // Subtle live levitation bob
+            let bob_y = ((ts * 0.0014) as f32).sin() * 0.025;
+            let root_model = mat4_translate([0.0, bob_y, 0.0]);
+            let body_mvp = mat4_mul(vp, root_model);
 
-            ctx.begin_path();
-            ctx.set_stroke_style_str("rgba(255, 255, 255, 0.045)");
-            let _ = ctx.arc(cx, cy, r_outer * 0.78, 0.0, std::f64::consts::TAU);
-            ctx.stroke();
-
-            // 4 precision compass notches rotating slowly
-            let rot = t * 0.14;
-            ctx.set_stroke_style_str("rgba(232, 101, 44, 0.34)");
-            ctx.set_line_width(1.2);
-            for k in 0..4 {
-                let a = rot + (k as f64) * std::f64::consts::FRAC_PI_2;
-                ctx.begin_path();
-                ctx.move_to(
-                    cx + a.cos() * (r_outer - 6.0),
-                    cy + a.sin() * (r_outer - 6.0),
-                );
-                ctx.line_to(
-                    cx + a.cos() * (r_outer + 7.0),
-                    cy + a.sin() * (r_outer + 7.0),
-                );
-                ctx.stroke();
+            // Project 3D callout anchors to SVG overlay if present
+            if let (Some(sig), Some(pts)) = (projected_anchors, anchors_3d) {
+                let p0 = project_to_svg(body_mvp, pts[0]);
+                let p1 = project_to_svg(body_mvp, pts[1]);
+                let p2 = project_to_svg(body_mvp, pts[2]);
+                let p3 = project_to_svg(body_mvp, pts[3]);
+                sig.set([p0, p1, p2, p3]);
             }
 
-            // Fine tick arc segment on upper-left and lower-right
-            ctx.set_stroke_style_str("rgba(255, 255, 255, 0.12)");
-            ctx.set_line_width(1.0);
-            for i in 0..24 {
-                let a = -2.45 + (i as f64) * 0.055;
-                let r1 = r_outer + 2.0;
-                let r2 = r_outer + if i % 6 == 0 { 8.0 } else { 4.5 };
-                ctx.begin_path();
-                ctx.move_to(cx + a.cos() * r1, cy + a.sin() * r1);
-                ctx.line_to(cx + a.cos() * r2, cy + a.sin() * r2);
-                ctx.stroke();
-            }
-            ctx.restore();
+            let pulse = (0.5 + 0.5 * ((ts * 0.0028) as f32).sin()) * (0.45 + act * 0.65);
 
-            // 2. Ambient thermal/energy halo breathing with live hardware activity
-            let pulse = 0.5 + 0.5 * (t * 2.1).sin();
-            let glow_alpha = (0.09 + act * 0.14 + pulse * 0.04).min(0.32);
-            if let Ok(grad) =
-                ctx.create_radial_gradient(cx, cy, r_outer * 0.1, cx, cy, r_outer * 1.15)
-            {
-                let _ = grad.add_color_stop(0.0, &format!("rgba(232, 101, 44, {glow_alpha:.3})"));
-                let _ = grad.add_color_stop(
-                    0.55,
-                    &format!("rgba(111, 168, 220, {:.3})", glow_alpha * 0.25),
-                );
-                let _ = grad.add_color_stop(1.0, "rgba(11, 12, 16, 0.0)");
-                ctx.set_fill_style_canvas_gradient(&grad);
-                ctx.fill_rect(0.0, 0.0, cw, ch);
+            gl.use_program(Some(&program));
+            gl.uniform3f(u_cam.as_ref(), cam_pos[0], cam_pos[1], cam_pos[2]);
+            gl.uniform1f(u_pulse.as_ref(), pulse);
+
+            // Draw main hardware body
+            gl.uniform_matrix4fv_with_f32_array(u_model.as_ref(), false, &root_model);
+            gl.uniform_matrix4fv_with_f32_array(u_mvp.as_ref(), false, &body_mvp);
+            gl.bind_vertex_array(Some(&body_vao));
+            gl.draw_arrays(Gl::TRIANGLES, 0, body_count);
+
+            // Draw independently spinning 3D GPU fans
+            for (pos, vao, _, count) in &fan_vaos {
+                let fan_local = mat4_mul(mat4_translate(*pos), mat4_rot_z(-fa));
+                let fan_model = mat4_mul(root_model, fan_local);
+                let fan_mvp = mat4_mul(vp, fan_model);
+                gl.uniform_matrix4fv_with_f32_array(u_model.as_ref(), false, &fan_model);
+                gl.uniform_matrix4fv_with_f32_array(u_mvp.as_ref(), false, &fan_mvp);
+                gl.bind_vertex_array(Some(vao));
+                gl.draw_arrays(Gl::TRIANGLES, 0, *count);
             }
 
-            // 3. Component-specific 60fps flowing telemetry ribbons / particles
-            match effect {
-                StageEffect::Gpu => {
-                    // Sweeping aerodynamic copper-amber thermal airflow streams around GPU
-                    for stream in 0..5 {
-                        let s = stream as f64;
-                        let y_off = (s - 2.0) * (ch * 0.11);
-                        let alpha = 0.14 + act * 0.26 + (if is_boost { 0.16 } else { 0.0 });
-                        let grad = ctx.create_linear_gradient(cw * 0.06, 0.0, cw * 0.94, 0.0);
-                        let _ = grad.add_color_stop(0.0, "rgba(232, 101, 44, 0.0)");
-                        let _ =
-                            grad.add_color_stop(0.28, &format!("rgba(232, 101, 44, {alpha:.2})"));
-                        let _ = grad.add_color_stop(
-                            0.72,
-                            &format!("rgba(255, 164, 96, {:.2})", alpha * 0.85),
-                        );
-                        let _ = grad.add_color_stop(1.0, "rgba(232, 101, 44, 0.0)");
-
-                        ctx.begin_path();
-                        ctx.set_stroke_style_canvas_gradient(&grad);
-                        ctx.set_line_width(if is_boost { 1.9 } else { 1.35 });
-                        for step in 0..=40 {
-                            let u = step as f64 / 40.0;
-                            let x = cw * (0.06 + u * 0.88);
-                            let wave = (u * 5.2 - t * 2.4 + s * 0.9).sin() * (8.0 + act * 9.0);
-                            let arch = ((u - 0.5) * std::f64::consts::PI).cos() * y_off * 0.45;
-                            let y = cy + y_off + wave + arch;
-                            if step == 0 {
-                                ctx.move_to(x, y);
-                            } else {
-                                ctx.line_to(x, y);
-                            }
-                        }
-                        ctx.stroke();
-                    }
-
-                    // Dual spinning fan highlight rings aligned to the 3D GPU render's two fans
-                    let fan_centers = [
-                        (cw * 0.33, ch * 0.44, ch * 0.155),
-                        (cw * 0.66, ch * 0.56, ch * 0.165),
-                    ];
-                    for (fx, fy, fr) in fan_centers {
-                        ctx.save();
-                        ctx.begin_path();
-                        ctx.set_stroke_style_str(&format!(
-                            "rgba(232, 101, 44, {:.2})",
-                            0.16 + act * 0.25
-                        ));
-                        ctx.set_line_width(1.4);
-                        let a0 = t * (if is_boost { 9.5 } else { 3.2 });
-                        let _ = ctx.arc(fx, fy, fr, a0, a0 + 1.35);
-                        ctx.stroke();
-                        ctx.begin_path();
-                        let _ = ctx.arc(
-                            fx,
-                            fy,
-                            fr,
-                            a0 + std::f64::consts::PI,
-                            a0 + std::f64::consts::PI + 1.35,
-                        );
-                        ctx.stroke();
-                        ctx.restore();
-                    }
-                }
-                StageEffect::Cpu => {
-                    // Expanding silicon clock pulse rings radiating from the exposed center die
-                    for ring in 0..3 {
-                        let p = (t * 0.55 + ring as f64 * 0.333).fract();
-                        let rad = r_outer * (0.18 + p * 0.85);
-                        let alpha = (1.0 - p) * (0.18 + act * 0.24);
-                        ctx.begin_path();
-                        ctx.set_stroke_style_str(&format!("rgba(232, 101, 44, {alpha:.3})"));
-                        ctx.set_line_width(1.4);
-                        let _ = ctx.arc(cx, cy, rad, 0.0, std::f64::consts::TAU);
-                        ctx.stroke();
-                    }
-
-                    // Orbiting precision data packets along outer bus ring
-                    for pkt in 0..6 {
-                        let a = t * 0.9 + (pkt as f64) * (std::f64::consts::TAU / 6.0);
-                        let px = cx + a.cos() * (r_outer * 0.78);
-                        let py = cy + a.sin() * (r_outer * 0.78);
-                        ctx.begin_path();
-                        let _ = ctx.arc(px, py, 2.2, 0.0, std::f64::consts::TAU);
-                        ctx.set_fill_style_str(if pkt % 2 == 0 {
-                            "rgba(232, 101, 44, 0.85)"
-                        } else {
-                            "rgba(122, 162, 196, 0.75)"
-                        });
-                        ctx.fill();
-                    }
-                }
-                StageEffect::Memory | StageEffect::Storage | StageEffect::Battery => {
-                    // Diagonal precision bandwidth / I/O / charge flow ribbons
-                    let color_main = match effect {
-                        StageEffect::Memory => "122, 162, 196",
-                        StageEffect::Battery => "62, 196, 124",
-                        _ => "232, 101, 44",
-                    };
-                    for i in 0..4 {
-                        let offset = (i as f64 - 1.5) * 26.0;
-                        let p = (t * 0.6 + i as f64 * 0.25).fract();
-                        let x0 = cw * 0.12 + p * cw * 0.76;
-                        let y0 = cy + offset + (p * std::f64::consts::PI * 2.0).sin() * 6.0;
-                        ctx.begin_path();
-                        let _ = ctx.arc(x0, y0, 2.5, 0.0, std::f64::consts::TAU);
-                        ctx.set_fill_style_str(&format!(
-                            "rgba({color_main}, {:.2})",
-                            0.45 + act * 0.4
-                        ));
-                        ctx.fill();
-
-                        // Soft trailing tail
-                        ctx.begin_path();
-                        ctx.set_stroke_style_str(&format!(
-                            "rgba({color_main}, {:.2})",
-                            0.18 + act * 0.22
-                        ));
-                        ctx.set_line_width(1.3);
-                        ctx.move_to(x0, y0);
-                        ctx.line_to((x0 - 44.0).max(cw * 0.08), y0 + 8.0);
-                        ctx.stroke();
-                    }
-                }
-            }
+            gl.bind_vertex_array(None);
 
             if let Some(win) = web_sys::window()
                 && let Some(cb) = slot_clone.borrow().as_ref()
@@ -310,26 +541,96 @@ pub fn HardwareHeroStage(
         }
     });
 
+    let orbit_down = orbit.clone();
+    let on_pointer_down = move |ev: web_sys::PointerEvent| {
+        if ev.button() != 0 {
+            return;
+        }
+        if let Some(canvas) = canvas_ref.get() {
+            let _ = canvas.set_pointer_capture(ev.pointer_id());
+        }
+        let mut o = orbit_down.borrow_mut();
+        o.dragging = true;
+        o.user_interacted = true;
+        o.last_x = ev.client_x() as f64;
+        o.last_y = ev.client_y() as f64;
+        is_dragging.set(true);
+    };
+
+    let orbit_move = orbit.clone();
+    let on_pointer_move = move |ev: web_sys::PointerEvent| {
+        let mut o = orbit_move.borrow_mut();
+        if !o.dragging {
+            return;
+        }
+        let dx = ev.client_x() as f64 - o.last_x;
+        let dy = ev.client_y() as f64 - o.last_y;
+        o.last_x = ev.client_x() as f64;
+        o.last_y = ev.client_y() as f64;
+        o.target_yaw -= (dx as f32) * 0.0085;
+        o.target_pitch = (o.target_pitch + (dy as f32) * 0.0075).clamp(-1.18, 1.32);
+    };
+
+    let orbit_up = orbit.clone();
+    let on_pointer_up = move |ev: web_sys::PointerEvent| {
+        if let Some(canvas) = canvas_ref.get() {
+            let _ = canvas.release_pointer_capture(ev.pointer_id());
+        }
+        orbit_up.borrow_mut().dragging = false;
+        is_dragging.set(false);
+    };
+
+    let orbit_wheel = orbit.clone();
+    let on_wheel = move |ev: web_sys::WheelEvent| {
+        ev.prevent_default();
+        let delta = ev.delta_y() as f32;
+        let mut o = orbit_wheel.borrow_mut();
+        o.user_interacted = true;
+        let factor = if delta > 0.0 { 1.09 } else { 0.91 };
+        o.target_dist =
+            (o.target_dist * factor).clamp(o.default_dist * 0.52, o.default_dist * 1.95);
+    };
+
+    let orbit_dbl = orbit.clone();
+    let on_dblclick = move |_| {
+        let mut o = orbit_dbl.borrow_mut();
+        o.target_yaw = o.default_yaw;
+        o.target_pitch = o.default_pitch;
+        o.target_dist = o.default_dist;
+        o.user_interacted = false;
+    };
+
     view! {
-        <div class="hero-stage-viewport">
-            <img src=image_src alt=alt class="hero-stage-img" draggable="false"/>
-            <canvas node_ref=canvas_ref class="hero-stage-canvas" aria-hidden="true"></canvas>
-        </div>
+        <canvas
+            node_ref=canvas_ref
+            class=move || if is_dragging.get() { "gl3d-canvas grabbing" } else { "gl3d-canvas" }
+            on:pointerdown=on_pointer_down
+            on:pointermove=on_pointer_move
+            on:pointerup=on_pointer_up.clone()
+            on:pointercancel=on_pointer_up
+            on:wheel=on_wheel
+            on:dblclick=on_dblclick
+        ></canvas>
     }
 }
 
-/// Interactive 3D Isometric Motherboard Centerpiece for Overview (Concept A):
-/// Renders `assets/rig-overview.webp` seamlessly on #0B0C10 with live pulsing
-/// component hotspots and crisp leader-line callouts that jump straight into each view.
+/// Interactive 3D Rig Stage for Overview with live 3D-projected floating callout leader-lines.
 #[component]
 pub fn RigOverviewStage(
     cpu_callout: Signal<String>,
     gpu_callout: Signal<String>,
     ram_callout: Signal<String>,
     nvme_callout: Signal<String>,
+    activity: Signal<f32>,
     on_select_tab: Callback<NavTab>,
 ) -> impl IntoView {
     let hovered = RwSignal::new(Option::<NavTab>::None);
+    let projected = RwSignal::new([
+        (355.0f32, 245.0),
+        (520.0, 200.0),
+        (630.0, 270.0),
+        (645.0, 345.0),
+    ]);
 
     let line_cls = move |tab: NavTab| {
         if hovered.get() == Some(tab) {
@@ -348,36 +649,32 @@ pub fn RigOverviewStage(
 
     view! {
         <div class="rig-stage">
-            <img
-                src="assets/rig-overview.webp"
-                alt="3D Isometric Hardware Assembly"
-                class="rig-stage-img"
-                draggable="false"
+            <InteractiveHardware3D
+                model=HardwareModel::RigOverview
+                activity=activity
+                projected_anchors=projected
             />
 
-            // Subtle pulsing copper glow directly over the CPU cooler block on the 3D rig
-            <div class="rig-cpu-pulse" aria-hidden="true"></div>
-
-            // Calibrated SVG leader lines & anchor dots mapped to exact 3D component coordinates
+            // Dynamic SVG leader-lines tracking the live 3D hardware coordinates as you orbit & zoom
             <svg viewBox="0 0 1000 562" class="rig-overlay-svg" aria-hidden="true">
-                // GPU (left-front dual-fan card at 355, 245) -> top-left tag
-                <polyline points="355,245 270,138 195,138" class=move || line_cls(NavTab::Graphics)/>
-                <circle cx="355" cy="245" r="4.5" class=move || dot_cls(NavTab::Graphics)/>
+                {move || {
+                    let [(gx, gy), (cx, cy), (rx, ry), (nx, ny)] = projected.get();
+                    view! {
+                        <polyline points=format!("{gx:.1},{gy:.1} 230,126 175,126") class=move || line_cls(NavTab::Graphics)/>
+                        <circle cx=format!("{gx:.1}") cy=format!("{gy:.1}") r="4.5" class=move || dot_cls(NavTab::Graphics)/>
 
-                // CPU (center-top copper cooler block at 540, 205) -> top-right tag
-                <polyline points="540,205 605,94 670,94" class=move || line_cls(NavTab::CpuBoard)/>
-                <circle cx="540" cy="205" r="4.5" class=move || dot_cls(NavTab::CpuBoard)/>
+                        <polyline points=format!("{cx:.1},{cy:.1} 650,76 705,76") class=move || line_cls(NavTab::CpuBoard)/>
+                        <circle cx=format!("{cx:.1}") cy=format!("{cy:.1}") r="4.5" class=move || dot_cls(NavTab::CpuBoard)/>
 
-                // DDR5 RAM (right-mid sticks at 632, 275) -> mid-right tag
-                <polyline points="632,275 705,215 755,215" class=move || line_cls(NavTab::Memory)/>
-                <circle cx="632" cy="275" r="4.5" class=move || dot_cls(NavTab::Memory)/>
+                        <polyline points=format!("{rx:.1},{ry:.1} 730,210 770,210") class=move || line_cls(NavTab::Memory)/>
+                        <circle cx=format!("{rx:.1}") cy=format!("{ry:.1}") r="4.5" class=move || dot_cls(NavTab::Memory)/>
 
-                // M.2 NVMe (lower-right ribbed SSD at 648, 340) -> bottom-right tag
-                <polyline points="648,340 708,432 752,432" class=move || line_cls(NavTab::Storage)/>
-                <circle cx="648" cy="340" r="4.5" class=move || dot_cls(NavTab::Storage)/>
+                        <polyline points=format!("{nx:.1},{ny:.1} 725,442 765,442") class=move || line_cls(NavTab::Storage)/>
+                        <circle cx=format!("{nx:.1}") cy=format!("{ny:.1}") r="4.5" class=move || dot_cls(NavTab::Storage)/>
+                    }
+                }}
             </svg>
 
-            // Interactive Floating HUD Callout Chips
             <button
                 class="rig-callout callout-gpu mono"
                 on:mouseenter=move |_| hovered.set(Some(NavTab::Graphics))
@@ -421,7 +718,28 @@ pub fn RigOverviewStage(
     }
 }
 
-/// Concept A & B Glowing Copper Machined Dial Gauge (circular radial ticks + warm copper sweep).
+/// Interactive 3D Component Viewport Wrapper for CPU / GPU / Memory / Storage / Battery.
+#[component]
+pub fn HardwareHeroStage(
+    model: HardwareModel,
+    activity: Signal<f32>,
+    #[prop(optional)] boost: Option<Signal<bool>>,
+) -> impl IntoView {
+    view! {
+        <div class="hero-stage-viewport">
+            {match boost {
+                Some(b) => view! {
+                    <InteractiveHardware3D model=model activity=activity boost=b/>
+                }.into_any(),
+                None => view! {
+                    <InteractiveHardware3D model=model activity=activity/>
+                }.into_any(),
+            }}
+        </div>
+    }
+}
+
+/// Glowing Copper Machined Dial Gauge.
 #[component]
 pub fn StudioArcGauge(
     pct: f32,
@@ -436,7 +754,6 @@ pub fn StudioArcGauge(
     let cy = 100.0f64;
     let r = 74.0f64;
     let circ = 2.0 * std::f64::consts::PI * r;
-    // 300-degree open sweep from top-clockwise (matching Concept A & B glowing rings)
     let sweep_frac = 0.84;
     let track_len = circ * sweep_frac;
     let active_len = track_len * (clamped / 100.0);
@@ -458,14 +775,11 @@ pub fn StudioArcGauge(
     view! {
         <div class="studio-dial-wrap" style=format!("width: {size}px; height: {size}px;")>
             <svg viewBox="0 0 200 200" class="studio-dial-svg" aria-hidden="true">
-                // Fine radial perimeter instrument ticks
                 <g stroke="var(--tick-off)" stroke-width="1.1" stroke-linecap="round">
                     {ticks.into_iter().map(|(x1, y1, x2, y2)| view! {
                         <line x1=format!("{x1:.1}") y1=format!("{y1:.1}") x2=format!("{x2:.1}") y2=format!("{y2:.1}")/>
                     }).collect_view()}
                 </g>
-
-                // Recessed circular track
                 <circle
                     cx="100" cy="100" r="74"
                     fill="none"
@@ -475,8 +789,6 @@ pub fn StudioArcGauge(
                     stroke-dasharray=format!("{track_len:.2} {circ:.2}")
                     transform="rotate(-90 100 100)"
                 />
-
-                // Glowing active arc
                 <circle
                     cx="100" cy="100" r="74"
                     fill="none"

@@ -124,14 +124,11 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
             <Show when=move || mode.get() == BenchMode::Storage>
                 <div class="panel">
                     <div class="panel-head">
-                        <h2 class="panel-title">
-                            <span class="panel-index mono">"01"</span>
-                            "Storage Test Deck"
-                        </h2>
+                        <h2 class="panel-title">"Storage Benchmark"</h2>
                         <span class="mono faint" style="font-size: 11.5px;">
                             {move || match wear_estimate.get() {
-                                Some(est) => format!("~{:.2} GB write footprint ({:.4}% of 600 TBW)", est.estimated_write_gb, est.pct_of_600tbw),
-                                None => "Estimating write footprint…".into(),
+                                Some(est) => format!("~{:.2} GB write ({:.4}% of 600 TBW)", est.estimated_write_gb, est.pct_of_600tbw),
+                                None => String::new(),
                             }}
                         </span>
                     </div>
@@ -199,10 +196,7 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                         </div>
                     </div>
 
-                    <div class="bench-bar-row">
-                        <span class="muted" style="font-size: 12px;">
-                            "Unbuffered Win32 IOCP sequential & 4K random suite with thermal watchdog."
-                        </span>
+                    <div class="bench-bar-row" style="justify-content: flex-end;">
                         <div>
                             <Show
                                 when=move || disk_running.get()
@@ -236,10 +230,7 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                         <div class="panel">
                             <div class="panel-head">
                                 <div>
-                                    <h3 class="panel-title">
-                                        <span class="panel-index mono">"02"</span>
-                                        {res.drive_model.clone()}
-                                    </h3>
+                                    <h3 class="panel-title">{res.drive_model.clone()}</h3>
                                     <div class="muted mono" style="font-size: 11.5px; margin-top: 3px;">
                                         {format!(
                                             "{} · {} · {:.2} GB written{}",
@@ -319,15 +310,7 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
             <Show when=move || mode.get() == BenchMode::Cpu>
                 <div class="panel">
                     <div class="bench-bar-row">
-                        <div>
-                            <h2 class="panel-title">
-                                <span class="panel-index mono">"01"</span>
-                                "Multi-Kernel CPU Benchmark"
-                            </h2>
-                            <p class="hero-subline">
-                                "Deterministic Integer, Crypto, Matrix FP, and Cache kernels across 1T and all threads."
-                            </p>
-                        </div>
+                        <h2 class="panel-title">"CPU Benchmark"</h2>
                         <button
                             class="btn btn-primary btn-lg"
                             disabled=move || cpu_running.get()
@@ -365,10 +348,7 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
                     view! {
                         <div class="panel">
                             <div class="panel-head">
-                                <h3 class="panel-title">
-                                    <span class="panel-index mono">"02"</span>
-                                    "Results"
-                                </h3>
+                                <h3 class="panel-title">"Results"</h3>
                                 <button
                                     class=move || if state.pin_cpu_bench.get() { "btn btn-sm btn-primary" } else { "btn btn-sm" }
                                     on:click=move |_| state.pin_cpu_bench.update(|v| *v = !*v)
@@ -407,10 +387,7 @@ pub fn BenchmarksView(state: AppState) -> impl IntoView {
 
                         <div class="panel">
                             <div class="panel-head">
-                                <h3 class="panel-title">
-                                    <span class="panel-index mono">"03"</span>
-                                    "Reference Comparison"
-                                </h3>
+                                <h3 class="panel-title">"Reference Comparison"</h3>
                                 <div class="segmented seg-sm">
                                     <button
                                         class=move || if cpu_chart_metric.get() == CpuChartMetric::MultiCore { "seg-btn active" } else { "seg-btn" }

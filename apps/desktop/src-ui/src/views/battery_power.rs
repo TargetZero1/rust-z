@@ -1,4 +1,5 @@
-use crate::components::hardware_stage::{HardwareHeroStage, StageEffect, StudioArcGauge};
+use crate::components::hardware_meshes::HardwareModel;
+use crate::components::hardware_stage::{HardwareHeroStage, StudioArcGauge};
 use crate::components::oscilloscope::{OscilloscopeCanvas, TraceSeries};
 use crate::state::AppState;
 use crate::tauri_api::{format_minutes_hm, mask_serial, score_color};
@@ -44,7 +45,6 @@ pub fn BatteryPowerView(state: AppState) -> impl IntoView {
         <div class="page">
             <div class="page-header">
                 <h1 class="page-title">"Battery & Power"</h1>
-                <span class="page-breadcrumb mono">"Power // Cell Health & Telemetry"</span>
             </div>
 
             {move || {
@@ -70,8 +70,7 @@ pub fn BatteryPowerView(state: AppState) -> impl IntoView {
                         })}
 
                         <div class="panel">
-                            <h2 class="hud-model">"Mains AC Power"</h2>
-                            <p class="muted" style="margin: 0;">"No internal battery pack detected (Desktop / Workstation)."</p>
+                            <h2 class="hud-model">"AC Power"</h2>
                             <div class="metrics-strip">
                                 <div class="metric-cell">
                                     <span class="micro-label">"Power Plan"</span>
@@ -113,12 +112,9 @@ pub fn BatteryPowerView(state: AppState) -> impl IntoView {
                         </div>
                     })}
 
-                    // Concept B Open-Canvas 3D Sculpted Battery Pack Hero + HUD
                     <div class="cockpit-hero">
                         <HardwareHeroStage
-                            image_src="assets/hero-battery.webp"
-                            alt="3D Multi-Cell Battery Pack"
-                            effect=StageEffect::Battery
+                            model=HardwareModel::Battery
                             activity=battery_activity
                         />
 

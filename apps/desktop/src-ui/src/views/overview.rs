@@ -108,15 +108,25 @@ pub fn OverviewView(state: AppState) -> impl IntoView {
         }
     });
 
+    let rig_activity = Signal::derive(move || {
+        let u = state
+            .live_sample
+            .get()
+            .map(|l| l.cpu_usage_pct)
+            .or_else(|| state.snapshot.get().map(|s| s.cpu.usage_pct))
+            .unwrap_or(18.0);
+        (u / 100.0).clamp(0.18, 1.0)
+    });
+
     view! {
         <div class="page">
-            // Top Stage: 3D Interactive Rig Centerpiece (Left) + Health Score Column (Right)
             <div class="overview-grid">
                 <RigOverviewStage
                     cpu_callout=cpu_callout
                     gpu_callout=gpu_callout
                     ram_callout=ram_callout
                     nvme_callout=nvme_callout
+                    activity=rig_activity
                     on_select_tab=Callback::new(move |tab| state.active_tab.set(tab))
                 />
 

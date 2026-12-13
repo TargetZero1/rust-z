@@ -1,4 +1,5 @@
-use crate::components::hardware_stage::{HardwareHeroStage, StageEffect, StudioArcGauge};
+use crate::components::hardware_meshes::HardwareModel;
+use crate::components::hardware_stage::{HardwareHeroStage, StudioArcGauge};
 use crate::components::oscilloscope::{OscilloscopeCanvas, TraceSeries};
 use crate::state::AppState;
 use crate::tauri_api::format_mb_gb;
@@ -70,7 +71,6 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
         <div class="page">
             <div class="page-header">
                 <h1 class="page-title">"Graphics"</h1>
-                <span class="page-breadcrumb mono">"Graphics // GPU Deep-Dive"</span>
             </div>
 
             {move || {
@@ -139,12 +139,9 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                         </div>
                     })}
 
-                    // Concept B Open-Canvas 3D Hero + HUD
                     <div class="cockpit-hero">
                         <HardwareHeroStage
-                            image_src="assets/hero-gpu.webp"
-                            alt="3D Graphics Card Render"
-                            effect=StageEffect::Gpu
+                            model=HardwareModel::Gpu
                             activity=gpu_activity
                             boost=Signal::derive(move || render_test_active.get())
                         />
@@ -257,7 +254,6 @@ pub fn GraphicsView(state: AppState) -> impl IntoView {
                         <div class="panel">
                             <div class="panel-head">
                                 <h3 class="panel-title">"Live Telemetry"</h3>
-                                <span class="faint mono" style="font-size: 11.5px;">"Temp · Clock · Power"</span>
                             </div>
                             <OscilloscopeCanvas traces=gpu_traces theme=state.theme height_px=175 show_legend=true/>
                         </div>
