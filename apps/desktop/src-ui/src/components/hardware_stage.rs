@@ -1,4 +1,7 @@
-use crate::components::hardware_meshes::{HardwareModel, build_scene};
+use crate::components::glb_loader::{
+    self, GlbMaterial, decode_image_bytes, fetch_glb, mat4_identity, mat4_mul,
+};
+use crate::components::hardware_meshes::HardwareModel;
 use crate::state::NavTab;
 use leptos::prelude::*;
 use std::cell::RefCell;
@@ -7,7 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
-use web_sys::{WebGl2RenderingContext as Gl, WebGlProgram, WebGlShader};
+use web_sys::{
+    WebGl2RenderingContext as Gl, WebGlBuffer, WebGlProgram, WebGlShader, WebGlTexture,
+    WebGlVertexArrayObject,
+};
 
 type RafSlot = Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>;
 
@@ -16,23 +22,20 @@ precision highp float;
 
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_norm;
-layout(location = 2) in vec3 a_col;
-layout(location = 3) in vec3 a_mat; // x=metallic, y=roughness, z=emissive
+layout(location = 2) in vec2 a_uv;
 
 uniform mat4 u_mvp;
 uniform mat4 u_model;
 
 out vec3 v_world_pos;
 out vec3 v_normal;
-out vec3 v_col;
-out vec3 v_mat;
+out vec2 v_uv;
 
 void main() {
     vec4 wp = u_model * vec4(a_pos, 1.0);
     v_world_pos = wp.xyz;
     v_normal = normalize(mat3(u_model) * a_norm);
-    v_col = a_col;
-    v_mat = a_mat;
+    v_uv = a_uv;
     gl_Position = u_mvp * vec4(a_pos, 1.0);
 }
 "#;
@@ -42,11 +45,16 @@ precision highp float;
 
 in vec3 v_world_pos;
 in vec3 v_normal;
-in vec3 v_col;
-in vec3 v_mat;
+in vec2 v_uv;
 
 uniform vec3 u_cam_pos;
 uniform float u_pulse;
+uniform vec4 u_base_color;
+uniform float u_metallic;
+uniform float u_roughness;
+uniform vec3 u_emissive;
+uniform int u_has_tex;
+uniform sampler2D u_tex;
 
 out vec4 frag_color;
 
@@ -89,41 +97,43 @@ void main() {
     if (!gl_FrontFacing) N = -N;
     vec3 V = normalize(u_cam_pos - v_world_pos);
 
-    // Subtle procedural brushed-aluminum grain on metallic surfaces
-    float brush = sin(v_world_pos.x * 160.0 + v_world_pos.z * 24.0) * 0.025;
-    vec3 albedo = clamp(v_col + vec3(brush * v_mat.x), 0.0, 1.0);
-    float metallic = v_mat.x;
-    float roughness = clamp(v_mat.y + brush * 0.15, 0.08, 0.95);
-    float emissive = v_mat.z;
+    vec3 albedo = u_base_color.rgb;
+    if (u_has_tex == 1) {
+        vec3 tex_srgb = texture(u_tex, v_uv).rgb;
+        albedo *= pow(tex_srgb, vec3(2.2));
+    }
 
+    float metallic = clamp(u_metallic, 0.0, 1.0);
+    float roughness = clamp(u_roughness, 0.08, 0.95);
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
 
-    // 3-point dark photo studio lighting
+    // 3-point dark studio lighting (Overhead softbox + Copper rim + Cool steel fill)
     vec3 Lo = vec3(0.0);
-    Lo += eval_light(normalize(vec3(-2.6, 4.2, 3.4)), vec3(3.1, 3.2, 3.45), N, V, albedo, metallic, roughness, F0);
-    Lo += eval_light(normalize(vec3(3.8, 2.0, -2.5)), vec3(2.8, 1.25, 0.62), N, V, albedo, metallic, roughness, F0);
-    Lo += eval_light(normalize(vec3(-3.0, -1.6, -2.2)), vec3(0.75, 1.05, 1.45), N, V, albedo, metallic, roughness, F0);
+    Lo += eval_light(normalize(vec3(-2.8, 4.4, 3.6)), vec3(3.2, 3.3, 3.55), N, V, albedo, metallic, roughness, F0);
+    Lo += eval_light(normalize(vec3(3.8, 2.2, -2.6)), vec3(2.6, 1.25, 0.65), N, V, albedo, metallic, roughness, F0);
+    Lo += eval_light(normalize(vec3(2.4, -2.2, 3.2)), vec3(1.1, 1.35, 1.65), N, V, albedo, metallic, roughness, F0);
+    Lo += eval_light(normalize(vec3(-2.6, -2.8, -2.8)), vec3(1.2, 1.25, 1.35), N, V, albedo, metallic, roughness, F0);
 
-    // Studio softbox environment reflection
+    // Analytical studio softbox environment reflection
     vec3 R = reflect(-V, N);
-    float sky = smoothstep(-0.25, 0.85, R.y);
-    vec3 env_col = mix(vec3(0.05, 0.055, 0.075), vec3(0.28, 0.31, 0.38), sky);
-    float rim_band = pow(clamp(1.0 - abs(R.y), 0.0, 1.0), 6.0);
-    env_col += vec3(0.32, 0.16, 0.09) * rim_band * 0.65;
+    float sky = smoothstep(-0.35, 0.85, R.y);
+    vec3 env_col = mix(vec3(0.08, 0.085, 0.105), vec3(0.36, 0.39, 0.46), sky);
+    float rim_band = pow(clamp(1.0 - abs(R.y), 0.0, 1.0), 5.0);
+    env_col += vec3(0.32, 0.16, 0.09) * rim_band * 0.55;
 
     float ndv = max(dot(N, V), 0.0);
     vec3 F_env = fresnel_schlick(ndv, F0);
-    vec3 ambient = (1.0 - metallic) * albedo * mix(vec3(0.07), vec3(0.18), N.y * 0.5 + 0.5)
-                 + F_env * env_col * (1.15 - roughness * 0.75);
+    vec3 ambient = (1.0 - metallic) * albedo * mix(vec3(0.22), vec3(0.46), N.y * 0.5 + 0.5)
+                 + F_env * env_col * (1.25 - roughness * 0.72);
 
     vec3 color = ambient + Lo;
 
-    // Live breathing emissive glow (copper LEDs, silicon core tiles, battery strip)
-    if (emissive > 0.01) {
-        color += albedo * emissive * (1.35 + u_pulse * 0.85);
+    // Breathing emissive copper accents
+    if (length(u_emissive) > 0.01) {
+        color += u_emissive * (0.95 + u_pulse * 0.55);
     }
 
-    // ACES Filmic tone mapping + sRGB gamma
+    // ACES Filmic tone mapping + sRGB output
     color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);
     color = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
     frag_color = vec4(color, 1.0);
@@ -167,6 +177,26 @@ impl OrbitState {
     }
 }
 
+struct GpuPrim {
+    vao: WebGlVertexArrayObject,
+    vbo: WebGlBuffer,
+    ebo: WebGlBuffer,
+    index_count: i32,
+    material_idx: Option<usize>,
+}
+
+struct GpuNode {
+    is_fan: bool,
+    world_matrix: [f32; 16],
+    prims: Vec<GpuPrim>,
+}
+
+struct GpuScene {
+    nodes: Vec<GpuNode>,
+    materials: Vec<GlbMaterial>,
+    textures: Vec<Option<WebGlTexture>>,
+}
+
 fn compile_shader(gl: &Gl, kind: u32, src: &str) -> Result<WebGlShader, String> {
     let sh = gl.create_shader(kind).ok_or("create_shader failed")?;
     gl.shader_source(&sh, src);
@@ -200,49 +230,60 @@ fn link_program(gl: &Gl) -> Result<WebGlProgram, String> {
     }
 }
 
-fn upload_mesh(
-    gl: &Gl,
-    data: &[f32],
-) -> Option<(web_sys::WebGlVertexArrayObject, web_sys::WebGlBuffer, i32)> {
+fn upload_texture(gl: &Gl, img: &web_sys::HtmlImageElement) -> Option<WebGlTexture> {
+    let tex = gl.create_texture()?;
+    gl.bind_texture(Gl::TEXTURE_2D, Some(&tex));
+    let _ = gl.tex_image_2d_with_u32_and_u32_and_html_image_element(
+        Gl::TEXTURE_2D,
+        0,
+        Gl::RGBA as i32,
+        Gl::RGBA,
+        Gl::UNSIGNED_BYTE,
+        img,
+    );
+    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_S, Gl::CLAMP_TO_EDGE as i32);
+    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_T, Gl::CLAMP_TO_EDGE as i32);
+    gl.tex_parameteri(
+        Gl::TEXTURE_2D,
+        Gl::TEXTURE_MIN_FILTER,
+        Gl::LINEAR_MIPMAP_LINEAR as i32,
+    );
+    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MAG_FILTER, Gl::LINEAR as i32);
+    gl.generate_mipmap(Gl::TEXTURE_2D);
+    gl.bind_texture(Gl::TEXTURE_2D, None);
+    Some(tex)
+}
+
+fn upload_prim(gl: &Gl, p: &glb_loader::GlbPrimitive) -> Option<GpuPrim> {
     let vao = gl.create_vertex_array()?;
     gl.bind_vertex_array(Some(&vao));
+
     let vbo = gl.create_buffer()?;
     gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
-    let view = js_sys::Float32Array::from(data);
-    gl.buffer_data_with_array_buffer_view(Gl::ARRAY_BUFFER, &view, Gl::STATIC_DRAW);
+    let v_arr = js_sys::Float32Array::from(p.vertices.as_slice());
+    gl.buffer_data_with_array_buffer_view(Gl::ARRAY_BUFFER, &v_arr, Gl::STATIC_DRAW);
 
-    let stride = 12 * 4;
+    let ebo = gl.create_buffer()?;
+    gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&ebo));
+    let i_arr = js_sys::Uint32Array::from(p.indices.as_slice());
+    gl.buffer_data_with_array_buffer_view(Gl::ELEMENT_ARRAY_BUFFER, &i_arr, Gl::STATIC_DRAW);
+
+    let stride = 8 * 4;
     gl.enable_vertex_attrib_array(0);
     gl.vertex_attrib_pointer_with_i32(0, 3, Gl::FLOAT, false, stride, 0);
     gl.enable_vertex_attrib_array(1);
     gl.vertex_attrib_pointer_with_i32(1, 3, Gl::FLOAT, false, stride, 3 * 4);
     gl.enable_vertex_attrib_array(2);
-    gl.vertex_attrib_pointer_with_i32(2, 3, Gl::FLOAT, false, stride, 6 * 4);
-    gl.enable_vertex_attrib_array(3);
-    gl.vertex_attrib_pointer_with_i32(3, 3, Gl::FLOAT, false, stride, 9 * 4);
+    gl.vertex_attrib_pointer_with_i32(2, 2, Gl::FLOAT, false, stride, 6 * 4);
 
     gl.bind_vertex_array(None);
-    Some((vao, vbo, (data.len() / 12) as i32))
-}
-
-// Column-major 4x4 matrix math
-fn mat4_identity() -> [f32; 16] {
-    [
-        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-    ]
-}
-
-fn mat4_mul(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
-    let mut out = [0.0f32; 16];
-    for c in 0..4 {
-        for r in 0..4 {
-            out[c * 4 + r] = a[r] * b[c * 4]
-                + a[4 + r] * b[c * 4 + 1]
-                + a[8 + r] * b[c * 4 + 2]
-                + a[12 + r] * b[c * 4 + 3];
-        }
-    }
-    out
+    Some(GpuPrim {
+        vao,
+        vbo,
+        ebo,
+        index_count: p.indices.len() as i32,
+        material_idx: p.material_idx,
+    })
 }
 
 fn mat4_perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
@@ -333,7 +374,7 @@ fn project_to_svg(mvp: [f32; 16], p: [f32; 3]) -> (f32, f32) {
     )
 }
 
-/// Interactive 3D WebGL2 PBR Hardware Viewport:
+/// Interactive Blender-authored GLB 3D Hardware Viewport:
 /// Drag to freely orbit 360°, scroll wheel to zoom in/out, double-click to reset.
 #[component]
 pub fn InteractiveHardware3D(
@@ -343,24 +384,13 @@ pub fn InteractiveHardware3D(
     #[prop(optional)] projected_anchors: Option<RwSignal<[(f32, f32); 4]>>,
 ) -> impl IntoView {
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
-    let scene = build_scene(model);
-    let orbit = Rc::new(RefCell::new(OrbitState::new(
-        scene.default_yaw,
-        scene.default_pitch,
-        scene.default_dist,
-    )));
+    let (dy, dp, dd) = model.default_camera();
+    let orbit = Rc::new(RefCell::new(OrbitState::new(dy, dp, dd)));
     let is_dragging = RwSignal::new(false);
 
-    // Keep scene data in RefCell for Effect init
-    let scene_holder = Rc::new(RefCell::new(Some(scene)));
-
     let orbit_loop = orbit.clone();
-    let scene_init = scene_holder.clone();
     Effect::new(move |_| {
         let Some(canvas) = canvas_ref.get() else {
-            return;
-        };
-        let Some(scene_data) = scene_init.borrow_mut().take() else {
             return;
         };
         let Ok(Some(ctx_obj)) = canvas.get_context("webgl2") else {
@@ -373,48 +403,93 @@ pub fn InteractiveHardware3D(
             return;
         };
 
-        let Some((body_vao, body_vbo, body_count)) = upload_mesh(&gl, &scene_data.body.data) else {
-            return;
-        };
-
-        let mut fan_vaos: Vec<(
-            [f32; 3],
-            web_sys::WebGlVertexArrayObject,
-            web_sys::WebGlBuffer,
-            i32,
-        )> = Vec::new();
-        for (pos, mesh) in scene_data.fans {
-            if let Some((vao, vbo, count)) = upload_mesh(&gl, &mesh.data) {
-                fan_vaos.push((pos, vao, vbo, count));
-            }
-        }
-
-        let u_mvp = gl.get_uniform_location(&program, "u_mvp");
-        let u_model = gl.get_uniform_location(&program, "u_model");
-        let u_cam = gl.get_uniform_location(&program, "u_cam_pos");
-        let u_pulse = gl.get_uniform_location(&program, "u_pulse");
-
         let alive = Arc::new(AtomicBool::new(true));
         let alive_cleanup = alive.clone();
         on_cleanup(move || {
             alive_cleanup.store(false, Ordering::Relaxed);
         });
 
+        let scene_slot: Rc<RefCell<Option<GpuScene>>> = Rc::new(RefCell::new(None));
+        let scene_load_slot = scene_slot.clone();
+        let gl_loader = gl.clone();
+        let alive_loader = alive.clone();
+        let url = model.glb_url();
+
+        // Async fetch & decode GLB + embedded WebP textures into WebGL2 GPU buffers
+        wasm_bindgen_futures::spawn_local(async move {
+            let Ok(parsed) = fetch_glb(url).await else {
+                return;
+            };
+            if !alive_loader.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut textures = Vec::with_capacity(parsed.images.len());
+            for img_data in &parsed.images {
+                if let Ok(html_img) = decode_image_bytes(&img_data.bytes, &img_data.mime_type).await
+                {
+                    if !alive_loader.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    textures.push(upload_texture(&gl_loader, &html_img));
+                } else {
+                    textures.push(None);
+                }
+            }
+
+            let mut nodes = Vec::with_capacity(parsed.draws.len());
+            for d in &parsed.draws {
+                let mut prims = Vec::with_capacity(d.primitives.len());
+                for p in &d.primitives {
+                    if let Some(gp) = upload_prim(&gl_loader, p) {
+                        prims.push(gp);
+                    }
+                }
+                nodes.push(GpuNode {
+                    is_fan: d.is_fan,
+                    world_matrix: d.world_matrix,
+                    prims,
+                });
+            }
+
+            *scene_load_slot.borrow_mut() = Some(GpuScene {
+                nodes,
+                materials: parsed.materials,
+                textures,
+            });
+        });
+
+        let u_mvp = gl.get_uniform_location(&program, "u_mvp");
+        let u_model = gl.get_uniform_location(&program, "u_model");
+        let u_cam = gl.get_uniform_location(&program, "u_cam_pos");
+        let u_pulse = gl.get_uniform_location(&program, "u_pulse");
+        let u_base_color = gl.get_uniform_location(&program, "u_base_color");
+        let u_metallic = gl.get_uniform_location(&program, "u_metallic");
+        let u_roughness = gl.get_uniform_location(&program, "u_roughness");
+        let u_emissive = gl.get_uniform_location(&program, "u_emissive");
+        let u_has_tex = gl.get_uniform_location(&program, "u_has_tex");
+        let u_tex = gl.get_uniform_location(&program, "u_tex");
+
         let slot: RafSlot = Rc::new(RefCell::new(None));
         let slot_clone = slot.clone();
         let fan_angle = Rc::new(RefCell::new(0.0f32));
         let last_ts = Rc::new(RefCell::new(0.0f64));
-        let anchors_3d = scene_data.callout_anchors;
+        let anchors_3d = model.callout_anchors();
         let orbit_ref = orbit_loop.clone();
 
         let alive_frame = alive.clone();
         *slot.borrow_mut() = Some(Closure::new(move |ts: f64| {
             if !alive_frame.load(Ordering::Relaxed) {
-                gl.delete_vertex_array(Some(&body_vao));
-                gl.delete_buffer(Some(&body_vbo));
-                for (_, vao, vbo, _) in &fan_vaos {
-                    gl.delete_vertex_array(Some(vao));
-                    gl.delete_buffer(Some(vbo));
+                if let Some(sc) = scene_slot.borrow_mut().take() {
+                    for n in sc.nodes {
+                        for p in n.prims {
+                            gl.delete_vertex_array(Some(&p.vao));
+                            gl.delete_buffer(Some(&p.vbo));
+                            gl.delete_buffer(Some(&p.ebo));
+                        }
+                    }
+                    for t in sc.textures.into_iter().flatten() {
+                        gl.delete_texture(Some(&t));
+                    }
                 }
                 gl.delete_program(Some(&program));
                 *slot_clone.borrow_mut() = None;
@@ -435,7 +510,6 @@ pub fn InteractiveHardware3D(
             *fan_angle.borrow_mut() += dt * fan_speed;
             let fa = *fan_angle.borrow();
 
-            // Smooth spring-damped orbit + gentle idle turntable motion
             let (yaw, pitch, dist) = {
                 let mut o = orbit_ref.borrow_mut();
                 if !o.dragging && !o.user_interacted {
@@ -473,7 +547,7 @@ pub fn InteractiveHardware3D(
             }
 
             gl.viewport(0, 0, tw as i32, th as i32);
-            gl.clear_color(0.043, 0.047, 0.063, 1.0); // exact #0B0C10
+            gl.clear_color(0.043, 0.047, 0.063, 1.0);
             gl.clear(Gl::COLOR_BUFFER_BIT | Gl::DEPTH_BUFFER_BIT);
             gl.enable(Gl::DEPTH_TEST);
             gl.depth_func(Gl::LEQUAL);
@@ -488,44 +562,84 @@ pub fn InteractiveHardware3D(
             let view = mat4_look_at(cam_pos, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
             let vp = mat4_mul(proj, view);
 
-            // Subtle live levitation bob
-            let bob_y = ((ts * 0.0014) as f32).sin() * 0.025;
+            let bob_y = ((ts * 0.0014) as f32).sin() * 0.02;
             let root_model = mat4_translate([0.0, bob_y, 0.0]);
-            let body_mvp = mat4_mul(vp, root_model);
+            let root_mvp = mat4_mul(vp, root_model);
 
-            // Project 3D callout anchors to SVG overlay if present
             if let (Some(sig), Some(pts)) = (projected_anchors, anchors_3d) {
-                let p0 = project_to_svg(body_mvp, pts[0]);
-                let p1 = project_to_svg(body_mvp, pts[1]);
-                let p2 = project_to_svg(body_mvp, pts[2]);
-                let p3 = project_to_svg(body_mvp, pts[3]);
-                sig.set([p0, p1, p2, p3]);
+                sig.set([
+                    project_to_svg(root_mvp, pts[0]),
+                    project_to_svg(root_mvp, pts[1]),
+                    project_to_svg(root_mvp, pts[2]),
+                    project_to_svg(root_mvp, pts[3]),
+                ]);
             }
 
-            let pulse = (0.5 + 0.5 * ((ts * 0.0028) as f32).sin()) * (0.45 + act * 0.65);
+            if let Some(sc) = scene_slot.borrow().as_ref() {
+                let pulse = (0.5 + 0.5 * ((ts * 0.0028) as f32).sin()) * (0.45 + act * 0.65);
+                gl.use_program(Some(&program));
+                gl.uniform3f(u_cam.as_ref(), cam_pos[0], cam_pos[1], cam_pos[2]);
+                gl.uniform1f(u_pulse.as_ref(), pulse);
+                gl.uniform1i(u_tex.as_ref(), 0);
 
-            gl.use_program(Some(&program));
-            gl.uniform3f(u_cam.as_ref(), cam_pos[0], cam_pos[1], cam_pos[2]);
-            gl.uniform1f(u_pulse.as_ref(), pulse);
+                for node in &sc.nodes {
+                    let node_local = if node.is_fan {
+                        mat4_mul(node.world_matrix, mat4_rot_z(-fa))
+                    } else {
+                        node.world_matrix
+                    };
+                    let world_m = mat4_mul(root_model, node_local);
+                    let mvp = mat4_mul(vp, world_m);
+                    gl.uniform_matrix4fv_with_f32_array(u_model.as_ref(), false, &world_m);
+                    gl.uniform_matrix4fv_with_f32_array(u_mvp.as_ref(), false, &mvp);
 
-            // Draw main hardware body
-            gl.uniform_matrix4fv_with_f32_array(u_model.as_ref(), false, &root_model);
-            gl.uniform_matrix4fv_with_f32_array(u_mvp.as_ref(), false, &body_mvp);
-            gl.bind_vertex_array(Some(&body_vao));
-            gl.draw_arrays(Gl::TRIANGLES, 0, body_count);
+                    for p in &node.prims {
+                        let mat = p.material_idx.and_then(|i| sc.materials.get(i));
+                        if let Some(m) = mat {
+                            gl.uniform4f(
+                                u_base_color.as_ref(),
+                                m.base_color[0],
+                                m.base_color[1],
+                                m.base_color[2],
+                                m.base_color[3],
+                            );
+                            gl.uniform1f(u_metallic.as_ref(), m.metallic);
+                            gl.uniform1f(u_roughness.as_ref(), m.roughness);
+                            gl.uniform3f(
+                                u_emissive.as_ref(),
+                                m.emissive[0],
+                                m.emissive[1],
+                                m.emissive[2],
+                            );
 
-            // Draw independently spinning 3D GPU fans
-            for (pos, vao, _, count) in &fan_vaos {
-                let fan_local = mat4_mul(mat4_translate(*pos), mat4_rot_z(-fa));
-                let fan_model = mat4_mul(root_model, fan_local);
-                let fan_mvp = mat4_mul(vp, fan_model);
-                gl.uniform_matrix4fv_with_f32_array(u_model.as_ref(), false, &fan_model);
-                gl.uniform_matrix4fv_with_f32_array(u_mvp.as_ref(), false, &fan_mvp);
-                gl.bind_vertex_array(Some(vao));
-                gl.draw_arrays(Gl::TRIANGLES, 0, *count);
+                            if let Some(img_idx) = m.base_color_image_idx
+                                && let Some(Some(tex)) = sc.textures.get(img_idx)
+                            {
+                                gl.active_texture(Gl::TEXTURE0);
+                                gl.bind_texture(Gl::TEXTURE_2D, Some(tex));
+                                gl.uniform1i(u_has_tex.as_ref(), 1);
+                            } else {
+                                gl.uniform1i(u_has_tex.as_ref(), 0);
+                            }
+                        } else {
+                            gl.uniform4f(u_base_color.as_ref(), 0.3, 0.32, 0.36, 1.0);
+                            gl.uniform1f(u_metallic.as_ref(), 0.7);
+                            gl.uniform1f(u_roughness.as_ref(), 0.35);
+                            gl.uniform3f(u_emissive.as_ref(), 0.0, 0.0, 0.0);
+                            gl.uniform1i(u_has_tex.as_ref(), 0);
+                        }
+
+                        gl.bind_vertex_array(Some(&p.vao));
+                        gl.draw_elements_with_i32(
+                            Gl::TRIANGLES,
+                            p.index_count,
+                            Gl::UNSIGNED_INT,
+                            0,
+                        );
+                    }
+                }
+                gl.bind_vertex_array(None);
             }
-
-            gl.bind_vertex_array(None);
 
             if let Some(win) = web_sys::window()
                 && let Some(cb) = slot_clone.borrow().as_ref()
@@ -568,7 +682,7 @@ pub fn InteractiveHardware3D(
         o.last_x = ev.client_x() as f64;
         o.last_y = ev.client_y() as f64;
         o.target_yaw -= (dx as f32) * 0.0085;
-        o.target_pitch = (o.target_pitch + (dy as f32) * 0.0075).clamp(-1.18, 1.32);
+        o.target_pitch = (o.target_pitch + (dy as f32) * 0.0075).clamp(-1.25, 1.35);
     };
 
     let orbit_up = orbit.clone();
@@ -588,7 +702,7 @@ pub fn InteractiveHardware3D(
         o.user_interacted = true;
         let factor = if delta > 0.0 { 1.09 } else { 0.91 };
         o.target_dist =
-            (o.target_dist * factor).clamp(o.default_dist * 0.52, o.default_dist * 1.95);
+            (o.target_dist * factor).clamp(o.default_dist * 0.50, o.default_dist * 1.95);
     };
 
     let orbit_dbl = orbit.clone();
@@ -614,7 +728,6 @@ pub fn InteractiveHardware3D(
     }
 }
 
-/// Interactive 3D Rig Stage for Overview with live 3D-projected floating callout leader-lines.
 #[component]
 pub fn RigOverviewStage(
     cpu_callout: Signal<String>,
@@ -655,7 +768,6 @@ pub fn RigOverviewStage(
                 projected_anchors=projected
             />
 
-            // Dynamic SVG leader-lines tracking the live 3D hardware coordinates as you orbit & zoom
             <svg viewBox="0 0 1000 562" class="rig-overlay-svg" aria-hidden="true">
                 {move || {
                     let [(gx, gy), (cx, cy), (rx, ry), (nx, ny)] = projected.get();
@@ -718,7 +830,6 @@ pub fn RigOverviewStage(
     }
 }
 
-/// Interactive 3D Component Viewport Wrapper for CPU / GPU / Memory / Storage / Battery.
 #[component]
 pub fn HardwareHeroStage(
     model: HardwareModel,
@@ -739,7 +850,6 @@ pub fn HardwareHeroStage(
     }
 }
 
-/// Glowing Copper Machined Dial Gauge.
 #[component]
 pub fn StudioArcGauge(
     pct: f32,
