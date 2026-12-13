@@ -1,16 +1,29 @@
-use crate::components::hardware_visuals::{DimmModuleSchematic, MachinedArcGauge};
+use crate::components::hardware_stage::{HardwareHeroStage, StageEffect, StudioArcGauge};
 use crate::state::AppState;
 use crate::tauri_api::{format_mb_gb, mask_serial};
 use leptos::prelude::*;
 
 #[component]
 pub fn MemoryView(state: AppState) -> impl IntoView {
+    let mem_activity = Signal::derive(move || {
+        let (u, t) = state
+            .live_sample
+            .get()
+            .map(|l| (l.ram_used_mb, l.ram_total_mb))
+            .or_else(|| {
+                state
+                    .snapshot
+                    .get()
+                    .map(|s| (s.memory.used_mb, s.memory.total_mb))
+            })
+            .unwrap_or((1, 2));
+        (u as f32 / t.max(1) as f32).clamp(0.15, 1.0)
+    });
+
     view! {
         <div class="page">
             <div class="page-header">
-                <div>
-                    <h1 class="page-title">"Memory"</h1>
-                </div>
+                <h1 class="page-title">"Memory"</h1>
                 <div class="header-actions">
                     <button
                         class="btn btn-sm"
@@ -40,70 +53,83 @@ pub fn MemoryView(state: AppState) -> impl IntoView {
                         <div class="notice notice-warn">
                             <span>
                                 {format!(
-                                    "Memory is running at {} MT/s (rated {} MT/s). Enable XMP/EXPO in UEFI BIOS for full speed.",
+                                    "Memory is running at {} MT/s (rated {} MT/s). Enable XMP/EXPO in BIOS for full rated speed.",
                                     mem.configured_mts, mem.rated_max_mts
                                 )}
                             </span>
                         </div>
                     })}
 
-                    // Hero Panel: Interactive Anodized DIMM Rack + Machined Allocation Dial
-                    <div class="panel">
-                        <div class="hero-split">
-                            <DimmModuleSchematic
-                                slots=mem.slots.clone()
-                                selected_idx=selected_idx
-                                on_select=Callback::new(move |idx| state.selected_dimm_idx.set(Some(idx)))
-                            />
+                    // Concept B Open-Canvas 3D DDR5 RAM Hero + HUD
+                    <div class="cockpit-hero">
+                        <HardwareHeroStage
+                            image_src="assets/hero-ram.webp"
+                            alt="3D DDR5 Memory Modules"
+                            effect=StageEffect::Memory
+                            activity=mem_activity
+                        />
 
-                            <div class="hero-right-col">
-                                <div>
-                                    <span class="micro-label">{format!("{} · {}/{} SLOTS", mem.channel_label, mem.populated_slots, mem.total_slots)}</span>
-                                    <h2 class="hero-model" style="margin-top: 4px;">
-                                        {format!("{} {}", format_mb_gb(total_mb), mem.mem_type)}
-                                    </h2>
-                                    <p class="hero-subline">
-                                        {if mem.xmp_expo_active && !underclocked {
-                                            "Running at full rated XMP / EXPO speed"
-                                        } else {
-                                            "Running on standard JEDEC timing profile"
-                                        }}
-                                    </p>
-                                </div>
+                        <div class="cockpit-hud">
+                            <div class="hud-title-row">
+                                <h2 class="hud-model">{format!("{} {}", format_mb_gb(total_mb), mem.mem_type)}</h2>
+                                <span class="hud-badge mono">{mem.channel_label.clone()}</span>
+                            </div>
 
-                                <div class="gauge-and-stats">
-                                    <MachinedArcGauge
-                                        pct=usage_pct
-                                        value_text=format!("{usage_pct:.0}")
-                                        unit="%"
-                                        label="IN USE"
-                                        color="var(--steel)"
-                                        size=142
-                                    />
-                                    <div class="metrics-strip" style="flex: 1;">
-                                        <div class="metric-cell">
-                                            <span class="micro-label">"Transfer Rate"</span>
-                                            <span class="metric-big mono">{format!("{} MT/s", mem.configured_mts)}</span>
-                                            <span class="metric-sub mono">{format!("Rated {} MT/s", mem.rated_max_mts)}</span>
-                                        </div>
-                                        <div class="metric-cell">
-                                            <span class="micro-label">"Allocated"</span>
-                                            <span class="metric-big mono">{format_mb_gb(used_mb)}</span>
-                                            <span class="metric-sub mono">{format!("DRAM {:.0} MHz", mem.dram_freq_mhz)}</span>
-                                        </div>
+                            <div class="hud-dial-and-numbers">
+                                <StudioArcGauge
+                                    pct=usage_pct
+                                    value_text=format!("{usage_pct:.0}%")
+                                    subtitle="In Use".into()
+                                    color="var(--steel)"
+                                    size=164
+                                />
+
+                                <div class="hud-big-stack">
+                                    <div class="hud-stat">
+                                        <span class="hud-stat-val mono steel-text">{format!("{} MT/s", mem.configured_mts)}</span>
+                                        <span class="hud-stat-lbl">{format!("Speed · Rated {} MT/s", mem.rated_max_mts)}</span>
+                                    </div>
+                                    <div class="hud-stat">
+                                        <span class="hud-stat-val mono">{format!("{} / {}", format_mb_gb(used_mb), format_mb_gb(total_mb))}</span>
+                                        <span class="hud-stat-lbl">"Allocated"</span>
+                                    </div>
+                                    <div class="hud-stat">
+                                        <span class="hud-stat-val mono">{format!("{:.0} MHz", mem.dram_freq_mhz)}</span>
+                                        <span class="hud-stat-lbl">
+                                            {format!("DRAM Clock · {}/{} slots", mem.populated_slots, mem.total_slots)}
+                                        </span>
                                     </div>
                                 </div>
                             </div>
                         </div>
                     </div>
 
-                    // Selected Slot SPD Inspector
+                    // Slot Selector + SPD Inspector Panel
+                    <div class="tab-strip">
+                        {mem.slots.iter().enumerate().map(|(idx, slot)| {
+                            let is_sel = selected_idx == idx;
+                            let cls = format!(
+                                "tab-item {} {}",
+                                if is_sel { "active" } else { "" },
+                                if slot.populated { "" } else { "tab-item-empty" }
+                            );
+                            let sub = if slot.populated {
+                                format!("{} · {} MT/s", format_mb_gb(slot.size_mb), slot.configured_mts)
+                            } else {
+                                "Empty".to_string()
+                            };
+                            view! {
+                                <button class=cls on:click=move |_| state.selected_dimm_idx.set(Some(idx))>
+                                    <span class="tab-item-title mono">{slot.locator.clone()}</span>
+                                    <span class="tab-item-meta">{sub}</span>
+                                </button>
+                            }
+                        }).collect_view()}
+                    </div>
+
                     <div class="panel">
                         <div class="panel-head">
-                            <h3 class="panel-title">
-                                <span class="panel-index mono">"01"</span>
-                                "Selected Module SPD"
-                            </h3>
+                            <h3 class="panel-title">"Module SPD Specifications"</h3>
                             {selected_slot.as_ref().map(|s| view! {
                                 <span class="tag mono">{s.locator.clone()}</span>
                             })}
@@ -120,39 +146,37 @@ pub fn MemoryView(state: AppState) -> impl IntoView {
                                     <div class="kv-list">
                                         <div class="kv-row">
                                             <span class="kv-k">"Slot / Bank"</span>
-                                            <span class="kv-v mono">{format!("{} · {}", slot.locator, slot.bank_locator)}</span>
+                                            <span class="kv-v mono"><span class="kv-arrow">"→"</span>{format!("{} · {}", slot.locator, slot.bank_locator)}</span>
                                         </div>
                                         <div class="kv-row">
                                             <span class="kv-k">"Capacity & Form Factor"</span>
-                                            <span class="kv-v mono">{format!("{} {} ({})", format_mb_gb(slot.size_mb), slot.mem_type, slot.form_factor)}</span>
+                                            <span class="kv-v mono"><span class="kv-arrow">"→"</span>{format!("{} {} ({})", format_mb_gb(slot.size_mb), slot.mem_type, slot.form_factor)}</span>
                                         </div>
                                         <div class="kv-row">
                                             <span class="kv-k">"Manufacturer"</span>
-                                            <span class="kv-v">{slot.manufacturer}</span>
+                                            <span class="kv-v"><span class="kv-arrow">"→"</span>{slot.manufacturer}</span>
                                         </div>
                                         <div class="kv-row">
                                             <span class="kv-k">"Part Number"</span>
-                                            <span class="kv-v mono">{slot.part_number}</span>
+                                            <span class="kv-v mono"><span class="kv-arrow">"→"</span>{slot.part_number}</span>
                                         </div>
                                         <div class="kv-row">
                                             <span class="kv-k">"Configured / Rated"</span>
-                                            <span class="kv-v mono">{format!("{} / {} MT/s", slot.configured_mts, slot.rated_mts)}</span>
+                                            <span class="kv-v mono"><span class="kv-arrow">"→"</span>{format!("{} / {} MT/s", slot.configured_mts, slot.rated_mts)}</span>
                                         </div>
                                         <div class="kv-row">
                                             <span class="kv-k">"Voltage & Ranks"</span>
-                                            <span class="kv-v mono">{format!("{volt} · {ranks}")}</span>
+                                            <span class="kv-v mono"><span class="kv-arrow">"→"</span>{format!("{volt} · {ranks}")}</span>
                                         </div>
                                         <div class="kv-row">
                                             <span class="kv-k">"Serial Number"</span>
-                                            <span class="kv-v mono">{mask_serial(&slot.serial_number, masked)}</span>
+                                            <span class="kv-v mono"><span class="kv-arrow">"→"</span>{mask_serial(&slot.serial_number, masked)}</span>
                                         </div>
                                     </div>
                                 }.into_any()
                             }
                             Some(slot) => view! {
-                                <div class="empty-state">
-                                    {format!("{} is empty ({}). Click a populated DIMM module above to inspect SPD data.", slot.locator, slot.form_factor)}
-                                </div>
+                                <div class="empty-state">{format!("{} is empty ({}).", slot.locator, slot.form_factor)}</div>
                             }.into_any(),
                             None => view! {
                                 <div class="empty-state">"No memory slots reported."</div>
