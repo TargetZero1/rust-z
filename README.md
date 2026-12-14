@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/kernel_drivers-zero_(no_WinRing0)-22d3ee" alt="Zero Kernel Drivers">
   <img src="https://img.shields.io/badge/unsafe_code-quarantined_Win32_leaf-34d399" alt="Quarantined Unsafe Boundary">
   <img src="https://img.shields.io/badge/Rust-2024%20Edition-e05a3a" alt="Rust 2024">
-  <img src="https://img.shields.io/badge/Windows%20Installer-5.03%20MB-38bdf8" alt="5.03 MB Installer">
+  <img src="https://img.shields.io/badge/Windows%20Installer-5.27%20MB-38bdf8" alt="5.27 MB Installer">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License">
 </p>
 
@@ -43,7 +43,7 @@
 <td width="33%" valign="top">
 
 ### Replaces 7 Legacy Tools
-Unifies **CPU-Z**, **GPU-Z**, **HWiNFO64**, **OCCT**, **CrystalDiskInfo**, **CrystalDiskMark**, and `powercfg /batteryreport` inside one sleek **5.03 MB** pure-Rust studio — with interactive 3D PBR hardware models, a searchable **Sensors Matrix**, and an anti-cheat-safe **Floating Mini-HUD**.
+Unifies **CPU-Z**, **GPU-Z**, **HWiNFO64**, **OCCT**, **CrystalDiskInfo**, **CrystalDiskMark**, and `powercfg /batteryreport` inside one sleek **5.27 MB** pure-Rust studio — with interactive 3D PBR hardware models, a searchable **Sensors Matrix**, and an anti-cheat-safe **Floating Mini-HUD**.
 
 </td>
 <td width="33%" valign="top">
@@ -115,9 +115,9 @@ Measured on Windows 11 x64 (`--release`, `opt-level = "s"`, `lto = "fat"`, `stri
 
 | Artifact | Size (v1.0.0) | Description |
 | :--- | :---: | :--- |
-| **`Rust-Z_1.0.0_x64-setup.exe`** | **5.03 MB** | Windows NSIS Desktop Installer (Tauri 2 + Leptos WASM + 3D PBR `.glb` assets) |
-| **`Rust-Z_1.0.0_x64_en-US.msi`** | **5.98 MB** | Standard Windows MSI Enterprise Installer |
-| **`Rust-Z-Portable.exe`** | **9.56 MB** | Zero-install portable Desktop Studio executable |
+| **`Rust-Z_1.0.0_x64-setup.exe`** | **5.27 MB** | Windows NSIS Desktop Installer (Tauri 2 + Leptos WASM + 3D PBR `.glb` assets) |
+| **`Rust-Z_1.0.0_x64_en-US.msi`** | **6.23 MB** | Standard Windows MSI Enterprise Installer |
+| **`Rust-Z-Portable.exe`** | **9.68 MB** | Zero-install portable Desktop Studio executable |
 | **`rustz.exe`** | **4.04 MB** | Zero-dependency standalone CLI + `ratatui` live TUI + 14-tool MCP server (USB &amp; WinPE ready) |
 
 ---
@@ -130,9 +130,9 @@ Download directly from [**GitHub Releases (`v1.0.0`)**](https://github.com/Targe
 
 | Package | Size | Best For |
 | :--- | :---: | :--- |
-| **`Rust-Z_1.0.0_x64-setup.exe`** | **5.03 MB** | Recommended Windows installer (Start Menu, native Dark titlebar, live System Tray, Mini-HUD) |
-| **`Rust-Z_1.0.0_x64_en-US.msi`** | **5.98 MB** | Enterprise / standard MSI deployment |
-| **`Rust-Z-Portable.exe`** | **9.56 MB** | Zero-install standalone desktop executable (run from USB or any folder) |
+| **`Rust-Z_1.0.0_x64-setup.exe`** | **5.27 MB** | Recommended Windows installer (Start Menu, native Dark titlebar, live System Tray, Mini-HUD) |
+| **`Rust-Z_1.0.0_x64_en-US.msi`** | **6.23 MB** | Enterprise / standard MSI deployment |
+| **`Rust-Z-Portable.exe`** | **9.68 MB** | Zero-install standalone desktop executable (run from USB or any folder) |
 | **`rustz.exe`** | **4.04 MB** | Standalone CLI + `rustz watch` TUI + 14-tool MCP server for terminals, SSH, WinPE &amp; AI agents |
 
 Verify your download against `SHA256SUMS.txt` in PowerShell:
